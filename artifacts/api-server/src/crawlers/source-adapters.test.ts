@@ -81,6 +81,10 @@ describe("BarbadosBonfireAdapter", () => {
     assert.equal(items[0].externalId, "barbados_bonfire-266021");
     assert.equal(items[0].description, items[0].title);
     assert.equal(items[0].rawText, undefined);
+    assert.equal(
+      items[0].url,
+      "https://gov-bb.bonfirehub.com/opportunities/266021",
+    );
 
     const futureDeadline = new Date(Date.now() + 30 * 86_400_000);
 

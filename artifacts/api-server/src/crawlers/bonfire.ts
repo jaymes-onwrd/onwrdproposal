@@ -72,6 +72,9 @@ abstract class BonfireAdapter implements TenderSourceAdapter {
       const deadline = project.DateClose
         ? new Date(`${project.DateClose}Z`)
         : undefined;
+      const detailUrl = project.PrivateProjectID
+        ? `${this.portalOrigin}/opportunities/private/${project.PrivateProjectID}`
+        : `${this.portalOrigin}/opportunities/${project.ProjectID}`;
       // The public list feed contains metadata, not scope. Keep the description
       // title-only so completeness/eligibility cannot mistake boilerplate for
       // a full brief. Reference and closing data remain available in rawData.
@@ -82,7 +85,7 @@ abstract class BonfireAdapter implements TenderSourceAdapter {
           externalId: `${this.adapterType}-${project.ProjectID ?? project.PrivateProjectID ?? reference}`,
           title,
           organization: department,
-          url: portalUrl,
+          url: detailUrl,
           deadline:
             deadline && !isNaN(deadline.getTime()) ? deadline : undefined,
           description,
