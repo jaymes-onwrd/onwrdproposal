@@ -5,7 +5,11 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { scoreTender, calcCompleteness, FIT_THRESHOLDS } from "./scoring-rules.js";
+import {
+  scoreTender,
+  calcCompleteness,
+  FIT_THRESHOLDS,
+} from "./scoring-rules.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -13,14 +17,14 @@ function fullTender(
   overrides: Partial<Parameters<typeof scoreTender>[0]> = {},
 ): Parameters<typeof scoreTender>[0] {
   return {
-    title:       "Digital Marketing and Brand Strategy Services",
-    agency:      "Ministry of Tourism, Bahamas",
-    category:    "Marketing",
+    title: "Digital Marketing and Brand Strategy Services",
+    agency: "Ministry of Tourism, Bahamas",
+    category: "Marketing",
     description:
       "The Ministry of Tourism seeks a qualified marketing agency to develop and execute " +
       "a comprehensive digital marketing strategy for the 2025 tourism season, covering " +
       "social media, content production, and campaign management.",
-    deadline:    new Date(Date.now() + 30 * 86_400_000),
+    deadline: new Date(Date.now() + 30 * 86_400_000),
     valueAmount: "BSD $250,000",
     rawText:
       "Full RFP details: scope includes social media management, content creation, " +
@@ -35,9 +39,9 @@ function fullTender(
 describe("scoreTender", () => {
   it("overrides to no_bid for individual employment postings", () => {
     const result = scoreTender({
-      title:       "Marketing Manager – Vacancy",
-      agency:      "Royal Bank",
-      category:    "Employment",
+      title: "Marketing Manager – Vacancy",
+      agency: "Royal Bank",
+      category: "Employment",
       description:
         "We are seeking an experienced Marketing Manager to join our team. " +
         "Full-time position, competitive salary range, benefits package. " +
@@ -59,13 +63,13 @@ describe("scoreTender", () => {
 
   it("gives moderate-or-better for a Caribbean adjacent-service RFP", () => {
     const result = scoreTender({
-      title:       "Brand Strategy for Caribbean Festival",
-      agency:      "Caribbean Tourism Organisation",
-      category:    "Consulting",
+      title: "Brand Strategy for Caribbean Festival",
+      agency: "Caribbean Tourism Organisation",
+      category: "Consulting",
       description:
         "We seek proposals for brand strategy and stakeholder communications " +
         "planning for a regional festival. Research and outreach components included.",
-      deadline:    new Date(Date.now() + 20 * 86_400_000),
+      deadline: new Date(Date.now() + 20 * 86_400_000),
       valueAmount: "USD $80,000",
     });
     assert.ok(
@@ -76,9 +80,9 @@ describe("scoreTender", () => {
 
   it("gives weak or no_bid score for a construction tender", () => {
     const result = scoreTender({
-      title:       "Construction of New Government Building",
-      agency:      "Ministry of Works",
-      category:    "Construction",
+      title: "Construction of New Government Building",
+      agency: "Ministry of Works",
+      category: "Construction",
       description:
         "Civil engineering contractor required for the construction of a 5-storey " +
         "government administrative building. Must hold construction contractor licence.",
@@ -90,8 +94,12 @@ describe("scoreTender", () => {
   });
 
   it("applies a larger deadline penalty for very close deadlines", () => {
-    const far   = scoreTender(fullTender({ deadline: new Date(Date.now() + 30 * 86_400_000) }));
-    const close = scoreTender(fullTender({ deadline: new Date(Date.now() + 2  * 86_400_000) }));
+    const far = scoreTender(
+      fullTender({ deadline: new Date(Date.now() + 30 * 86_400_000) }),
+    );
+    const close = scoreTender(
+      fullTender({ deadline: new Date(Date.now() + 2 * 86_400_000) }),
+    );
     assert.ok(
       close.fitScore < far.fitScore,
       `Close deadline should score lower (${close.fitScore} < ${far.fitScore})`,
@@ -99,8 +107,12 @@ describe("scoreTender", () => {
   });
 
   it("applies maximum deadline penalty when deadline has passed", () => {
-    const past   = scoreTender(fullTender({ deadline: new Date(Date.now() - 86_400_000) }));
-    const future = scoreTender(fullTender({ deadline: new Date(Date.now() + 30 * 86_400_000) }));
+    const past = scoreTender(
+      fullTender({ deadline: new Date(Date.now() - 86_400_000) }),
+    );
+    const future = scoreTender(
+      fullTender({ deadline: new Date(Date.now() + 30 * 86_400_000) }),
+    );
     assert.ok(
       past.fitScore <= future.fitScore - 20,
       `Past deadline should be at least 20 pts lower (${past.fitScore} vs ${future.fitScore})`,
@@ -111,14 +123,16 @@ describe("scoreTender", () => {
 
   it("scores Bahamas geography higher than no-geography tender", () => {
     const bahamas = scoreTender(fullTender());
-    const generic = scoreTender(fullTender({
-      title:       "Digital Marketing Services",
-      agency:      "Department of Trade",
-      description:
-        "Marketing services required for international trade promotion campaign " +
-        "targeting global audiences across multiple regions and sectors.",
-      rawText: null,
-    }));
+    const generic = scoreTender(
+      fullTender({
+        title: "Digital Marketing Services",
+        agency: "Department of Trade",
+        description:
+          "Marketing services required for international trade promotion campaign " +
+          "targeting global audiences across multiple regions and sectors.",
+        rawText: null,
+      }),
+    );
     assert.ok(
       bahamas.fitScore > generic.fitScore,
       `Bahamas tender should score higher (${bahamas.fitScore} > ${generic.fitScore})`,
@@ -133,7 +147,10 @@ describe("scoreTender", () => {
     ];
     for (const t of cases) {
       const { fitScore } = scoreTender(t);
-      assert.ok(fitScore >= 0 && fitScore <= 100, `fitScore out of range: ${fitScore}`);
+      assert.ok(
+        fitScore >= 0 && fitScore <= 100,
+        `fitScore out of range: ${fitScore}`,
+      );
     }
   });
 
@@ -146,6 +163,44 @@ describe("scoreTender", () => {
     const { flags } = scoreTender(fullTender());
     assert.ok(Array.isArray(flags) && flags.length > 0);
   });
+
+  it("recognizes the live Barbados communications EOI as a viable lead", () => {
+    const result = scoreTender({
+      title: "Procurement of Communication Services for the PEU, CZMU",
+      agency: "Government of Barbados",
+      category: "Government Procurement",
+      description:
+        "A firm is invited to provide communications strategy, public relations, media relations, " +
+        "graphic design and stakeholder engagement for a coastal resilience programme in Barbados.",
+      deadline: new Date(Date.now() + 21 * 86_400_000),
+      profileKeywords: [
+        "communications",
+        "public relations",
+        "stakeholder engagement",
+      ],
+      profileExcludedKeywords: [],
+    });
+    assert.ok(
+      result.fitScore >= FIT_THRESHOLDS.moderate,
+      `Expected viable lead, got ${result.fitScore}`,
+    );
+    assert.notStrictEqual(result.fitLevel, "no_bid");
+  });
+
+  it("rejects individual-consultant assignments even when the subject is communications", () => {
+    const result = scoreTender({
+      title: "Individual Consultant – Communications Specialist",
+      agency: "Regional Programme Unit",
+      category: "Consulting",
+      description:
+        "The programme seeks one individual consultant to serve as communications specialist. " +
+        "Applicants must submit a CV and daily consulting rate.",
+      profileKeywords: ["communications"],
+      profileExcludedKeywords: [],
+    });
+    assert.strictEqual(result.fitLevel, "no_bid");
+    assert.strictEqual(result.fitScore, 0);
+  });
 });
 
 // ── calcCompleteness ──────────────────────────────────────────────────────────
@@ -153,14 +208,14 @@ describe("scoreTender", () => {
 describe("calcCompleteness", () => {
   it("returns 100 for a fully-specified brief", () => {
     const { score } = calcCompleteness({
-      title:       "Marketing Services",
-      agency:      "Tourism Board",
-      category:    "Marketing",
+      title: "Marketing Services",
+      agency: "Tourism Board",
+      category: "Marketing",
       description:
         "A detailed description that is well over two hundred characters in length " +
         "and provides ample context about the scope, deliverables, and expectations " +
         "for the engagement with the winning agency or firm.",
-      deadline:    new Date(Date.now() + 30 * 86_400_000),
+      deadline: new Date(Date.now() + 30 * 86_400_000),
       valueAmount: "BSD $200,000",
       rawText:
         "Full RFP text: the procurement covers social media, brand strategy, content " +
@@ -172,9 +227,9 @@ describe("calcCompleteness", () => {
 
   it("reports missing fields for an incomplete brief", () => {
     const { missingFields } = calcCompleteness({
-      title:       "Vague RFP",
-      agency:      "Unknown Agency",
-      category:    "General",
+      title: "Vague RFP",
+      agency: "Unknown Agency",
+      category: "General",
       description: "Short desc.",
     });
     assert.ok(missingFields.includes("Deadline not specified"));
@@ -184,9 +239,9 @@ describe("calcCompleteness", () => {
 
   it("returns score 0 for an empty description with no other fields", () => {
     const { score } = calcCompleteness({
-      title:       "T",
-      agency:      "A",
-      category:    "C",
+      title: "T",
+      agency: "A",
+      category: "C",
       description: "",
     });
     assert.strictEqual(score, 0);
@@ -194,13 +249,13 @@ describe("calcCompleteness", () => {
 
   it("missingFields is empty for a complete brief", () => {
     const { missingFields } = calcCompleteness({
-      title:       "Full Brief",
-      agency:      "Ministry",
-      category:    "Marketing",
+      title: "Full Brief",
+      agency: "Ministry",
+      category: "Marketing",
       description: "A ".repeat(110),
-      deadline:    new Date(Date.now() + 30 * 86_400_000),
+      deadline: new Date(Date.now() + 30 * 86_400_000),
       valueAmount: "BSD $100,000",
-      rawText:     "Full text here. ".repeat(15),
+      rawText: "Full text here. ".repeat(15),
     });
     assert.strictEqual(missingFields.length, 0);
   });

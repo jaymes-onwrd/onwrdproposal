@@ -1,4 +1,9 @@
-import { TenderSourceAdapter, TenderOpportunity, safeFetch, stripHtml } from "./base-adapter.js";
+import {
+  TenderSourceAdapter,
+  TenderOpportunity,
+  safeFetch,
+  stripHtml,
+} from "./base-adapter.js";
 
 // Caribbean Tourism Organization — monitors destination marketing, tourism promotion,
 // branding and comms work across the Caribbean region.
@@ -39,15 +44,29 @@ export class CTOAdapter implements TenderSourceAdapter {
           if (seen.has(rawTitle)) continue;
           seen.add(rawTitle);
 
-          const fullUrl = href.startsWith("http") ? href : `https://www.caribtourism.com${href}`;
+          const fullUrl = href.startsWith("http")
+            ? href
+            : `https://www.caribtourism.com${href}`;
+
+          let detail = "";
+          try {
+            const detailResponse = await safeFetch(fullUrl, {
+              headers: { Accept: "text/html" },
+            });
+            if (detailResponse.ok)
+              detail = stripHtml(await detailResponse.text(), 5000);
+          } catch {
+            /* retain listing fields */
+          }
 
           results.push({
             externalId: `cto-${Buffer.from(rawTitle.slice(0, 40)).toString("base64").slice(0, 16)}`,
             title: rawTitle,
             organization: "Caribbean Tourism Organization",
             url: fullUrl,
-            // Real scope from page fetch only — no synthetic marketing assumption
-            description: `Caribbean Tourism Organization procurement notice: ${rawTitle}`,
+            description:
+              detail ||
+              `Caribbean Tourism Organization procurement notice: ${rawTitle}`,
             country: "Caribbean",
             sector: "Tourism & Destination Marketing",
             rawData: {
@@ -60,7 +79,9 @@ export class CTOAdapter implements TenderSourceAdapter {
         }
 
         if (results.length > 0) break;
-      } catch { /* try next URL */ }
+      } catch {
+        /* try next URL */
+      }
     }
 
     return results;

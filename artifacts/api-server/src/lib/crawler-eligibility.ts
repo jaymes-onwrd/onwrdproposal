@@ -14,7 +14,11 @@
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-export type ContentQuality = "full_scope" | "partial_scope" | "title_only" | "boilerplate";
+export type ContentQuality =
+  | "full_scope"
+  | "partial_scope"
+  | "title_only"
+  | "boilerplate";
 export type EligibilityDestination = "new" | "reviewing" | "raw_only";
 
 export interface EligibilityInput {
@@ -43,6 +47,8 @@ const CORE_SERVICE_PHRASES: string[] = [
   "marketing plan",
   "communications strategy",
   "communication strategy",
+  "communications services",
+  "communication services",
   "communications campaign",
   "communications plan",
   "public relations",
@@ -98,36 +104,76 @@ const CORE_SERVICE_PHRASES: string[] = [
 // Checked against title (with optional description fallback).
 const HARD_NEGATIVE_PHRASES: string[] = [
   // Construction / civil
-  "construction works", "civil works", "civil engineering", "road works",
-  "road construction", "building works", "building construction",
-  "infrastructure works", "structural engineering", "geotechnical survey",
-  "dredging works", "excavation works", "bridge construction",
+  "construction works",
+  "civil works",
+  "civil engineering",
+  "road works",
+  "road construction",
+  "building works",
+  "building construction",
+  "infrastructure works",
+  "structural engineering",
+  "geotechnical survey",
+  "dredging works",
+  "excavation works",
+  "bridge construction",
   // Engineering
-  "mechanical engineering", "electrical works", "plumbing works",
-  "hvac installation", "general contractor",
+  "mechanical engineering",
+  "electrical works",
+  "plumbing works",
+  "hvac installation",
+  "general contractor",
   // Supplies
-  "supply of vehicles", "supply of equipment", "procurement of vehicles",
-  "medical equipment", "medical supplies", "pharmaceutical supplies",
-  "office supplies", "office furniture", "stationery supply",
-  "food supply", "food procurement", "nutrition supplies",
+  "supply of vehicles",
+  "supply of equipment",
+  "procurement of vehicles",
+  "medical equipment",
+  "medical supplies",
+  "pharmaceutical supplies",
+  "office supplies",
+  "office furniture",
+  "stationery supply",
+  "food supply",
+  "food procurement",
+  "nutrition supplies",
   // IT hardware / software infrastructure
-  "it hardware", "network equipment", "networking hardware",
-  "software license", "software licensing", "erp implementation",
-  "sap implementation", "data centre", "data center",
+  "it hardware",
+  "network equipment",
+  "networking hardware",
+  "software license",
+  "software licensing",
+  "erp implementation",
+  "sap implementation",
+  "data centre",
+  "data center",
   // Financial / legal / audit
-  "financial audit", "external audit", "statutory audit",
-  "tax compliance", "accounting services", "legal services",
+  "financial audit",
+  "external audit",
+  "statutory audit",
+  "tax compliance",
+  "accounting services",
+  "legal services",
   "insurance brokerage",
   // Security / facilities
-  "security guard", "guarding services", "security services",
-  "cleaning services", "catering services",
+  "security guard",
+  "guarding services",
+  "security services",
+  "cleaning services",
+  "catering services",
   // Employment
-  "job advertisement", "vacancy notice", "employment opportunity",
-  "job posting", "we are hiring", "position available",
-  "submit your cv", "submit your resume",
+  "job advertisement",
+  "vacancy notice",
+  "employment opportunity",
+  "job posting",
+  "we are hiring",
+  "position available",
+  "submit your cv",
+  "submit your resume",
   // Procurement formalities (not services)
-  "contract award notice", "award notice",
-  "vendor registration", "supplier registration",
+  "contract award notice",
+  "award notice",
+  "vendor registration",
+  "supplier registration",
 ];
 
 // ── Boilerplate stub patterns ─────────────────────────────────────────────────
@@ -161,7 +207,10 @@ function matchAll(text: string, phrases: string[]): string[] {
   return phrases.filter((p) => phraseMatch(text, p));
 }
 
-function classifyContentQuality(description: string, title: string): ContentQuality {
+function classifyContentQuality(
+  description: string,
+  title: string,
+): ContentQuality {
   const t = description.trim();
 
   // Known boilerplate stubs
@@ -183,18 +232,25 @@ function classifyContentQuality(description: string, title: string): ContentQual
 
 // ── Main eligibility function ─────────────────────────────────────────────────
 
-export function evaluateCrawlerEligibility(discovery: EligibilityInput): EligibilityResult {
+export function evaluateCrawlerEligibility(
+  discovery: EligibilityInput,
+): EligibilityResult {
   const rejectionReasons: string[] = [];
 
   // 1. Expired deadline → immediate raw_only
   if (discovery.deadline) {
     const dl =
-      discovery.deadline instanceof Date ? discovery.deadline : new Date(discovery.deadline);
+      discovery.deadline instanceof Date
+        ? discovery.deadline
+        : new Date(discovery.deadline);
     if (!isNaN(dl.getTime()) && dl < new Date()) {
       return {
         eligible: false,
         destination: "raw_only",
-        contentQuality: classifyContentQuality(discovery.description, discovery.title),
+        contentQuality: classifyContentQuality(
+          discovery.description,
+          discovery.title,
+        ),
         positiveSignals: [],
         negativeSignals: [],
         rejectionReasons: ["Deadline has passed — opportunity expired"],
@@ -208,7 +264,10 @@ export function evaluateCrawlerEligibility(discovery: EligibilityInput): Eligibi
   }
 
   // 3. Content quality gate
-  const contentQuality = classifyContentQuality(discovery.description, discovery.title);
+  const contentQuality = classifyContentQuality(
+    discovery.description,
+    discovery.title,
+  );
   if (contentQuality === "boilerplate" || contentQuality === "title_only") {
     rejectionReasons.push(
       `Content quality is "${contentQuality}" — insufficient scope detail for promotion`,

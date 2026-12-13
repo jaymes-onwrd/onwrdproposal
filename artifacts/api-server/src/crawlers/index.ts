@@ -15,21 +15,40 @@ import { BahamasGovAdapter } from "./bahamas-gov.js";
 import { CTOAdapter } from "./cto.js";
 import { CARICOMAdapter } from "./caricom.js";
 import { EUCaribbeanAdapter } from "./eu-caribbean.js";
-import { type TenderSourceAdapter, type TenderOpportunity } from "./base-adapter.js";
+import { BarbadosBonfireAdapter, BahamasBonfireAdapter } from "./bonfire.js";
+import {
+  type TenderSourceAdapter,
+  type TenderOpportunity,
+} from "./base-adapter.js";
 import { promoteDiscoveredTender } from "../lib/promote-discovered-tender.js";
 import { evaluateCrawlerEligibility } from "../lib/crawler-eligibility.js";
+import { scoreTender } from "../lib/scoring-rules.js";
+import { loadActiveSearchTerms } from "../lib/search-profile-terms.js";
 
 function getAdapter(adapterType: string): TenderSourceAdapter | null {
   switch (adapterType) {
-    case "world_bank":   return new WorldBankAdapter();
-    case "ungm":         return new UNGMAdapter();
-    case "idb":          return new IDBAdapter();
-    case "cdb":          return new CDBAdapter();
-    case "bahamas_gov":  return new BahamasGovAdapter();
-    case "cto":          return new CTOAdapter();
-    case "caricom":      return new CARICOMAdapter();
-    case "eu_caribbean": return new EUCaribbeanAdapter();
-    default:             return null;
+    case "world_bank":
+      return new WorldBankAdapter();
+    case "ungm":
+      return new UNGMAdapter();
+    case "idb":
+      return new IDBAdapter();
+    case "cdb":
+      return new CDBAdapter();
+    case "bahamas_gov":
+      return new BahamasGovAdapter();
+    case "cto":
+      return new CTOAdapter();
+    case "caricom":
+      return new CARICOMAdapter();
+    case "eu_caribbean":
+      return new EUCaribbeanAdapter();
+    case "barbados_bonfire":
+      return new BarbadosBonfireAdapter();
+    case "bahamas_bonfire":
+      return new BahamasBonfireAdapter();
+    default:
+      return null;
   }
 }
 
@@ -42,6 +61,53 @@ interface ScoringResult {
   geoRegion: string;
   bahamasAdvantageScore: number;
   confidence: string;
+}
+
+type SearchTerms = { keywords: string[]; excludedKeywords: string[] };
+
+function sharedScore(
+  opp: TenderOpportunity,
+  terms: SearchTerms,
+): ScoringResult {
+  const scored = scoreTender({
+    title: opp.title,
+    agency: opp.organization,
+    category: opp.sector ?? "General",
+    description: opp.description,
+    deadline: opp.deadline ?? null,
+    valueAmount: opp.valueAmount ?? null,
+    rawText:
+      typeof opp.rawData?.noticeText === "string"
+        ? opp.rawData.noticeText
+        : opp.description,
+    profileKeywords: terms.keywords,
+    profileExcludedKeywords: terms.excludedKeywords,
+  });
+  const corpus = `${opp.title} ${opp.description} ${opp.sector ?? ""}`;
+  const { geographyScore, geoRegion } = computeGeoScore(opp.country, corpus);
+  const recommendation =
+    scored.fitLevel === "strong"
+      ? "PURSUE"
+      : scored.fitLevel === "moderate"
+        ? "CONSIDER"
+        : "SKIP";
+  return {
+    fitScore: scored.fitScore,
+    recommendation,
+    reasoning: `${scored.reasoning} ${scored.flags.join("; ")}`,
+    geographyScore,
+    geoRegion,
+    bahamasAdvantageScore: computeBahamasAdvantage(
+      geographyScore,
+      scored.fitScore,
+    ),
+    confidence:
+      scored.completenessScore >= 75
+        ? "HIGH"
+        : scored.completenessScore >= 45
+          ? "MEDIUM"
+          : "LOW",
+  };
 }
 
 // ── DB-backed crawl lock (prevents overlap across restarts & instances) ───────
@@ -58,11 +124,18 @@ export async function acquireCrawlLock(): Promise<boolean> {
   // are resolved by the ON CONFLICT DO NOTHING in the insert below)
   await db
     .delete(crawlerLockTable)
-    .where(sql`${crawlerLockTable.lockKey} = ${CRAWL_LOCK_KEY} AND ${crawlerLockTable.expiresAt} < ${now}`);
+    .where(
+      sql`${crawlerLockTable.lockKey} = ${CRAWL_LOCK_KEY} AND ${crawlerLockTable.expiresAt} < ${now}`,
+    );
 
   const result = await db
     .insert(crawlerLockTable)
-    .values({ lockKey: CRAWL_LOCK_KEY, acquiredAt: now, expiresAt, instanceId: INSTANCE_ID })
+    .values({
+      lockKey: CRAWL_LOCK_KEY,
+      acquiredAt: now,
+      expiresAt,
+      instanceId: INSTANCE_ID,
+    })
     .onConflictDoNothing()
     .returning({ lockKey: crawlerLockTable.lockKey });
 
@@ -73,7 +146,9 @@ export async function acquireCrawlLock(): Promise<boolean> {
 export async function releaseCrawlLock(): Promise<void> {
   await db
     .delete(crawlerLockTable)
-    .where(sql`${crawlerLockTable.lockKey} = ${CRAWL_LOCK_KEY} AND ${crawlerLockTable.instanceId} = ${INSTANCE_ID}`);
+    .where(
+      sql`${crawlerLockTable.lockKey} = ${CRAWL_LOCK_KEY} AND ${crawlerLockTable.instanceId} = ${INSTANCE_ID}`,
+    );
 }
 
 export async function isCrawlRunning(): Promise<boolean> {
@@ -81,41 +156,104 @@ export async function isCrawlRunning(): Promise<boolean> {
   const rows = await db
     .select({ expiresAt: crawlerLockTable.expiresAt })
     .from(crawlerLockTable)
-    .where(sql`${crawlerLockTable.lockKey} = ${CRAWL_LOCK_KEY} AND ${crawlerLockTable.expiresAt} > ${now}`);
+    .where(
+      sql`${crawlerLockTable.lockKey} = ${CRAWL_LOCK_KEY} AND ${crawlerLockTable.expiresAt} > ${now}`,
+    );
   return rows.length > 0;
 }
 
 // ── Geography scoring ───────────────────────────────────────────────────────
-function computeGeoScore(country?: string | null, contextText?: string): {
+function computeGeoScore(
+  country?: string | null,
+  contextText?: string,
+): {
   geographyScore: number;
   geoRegion: string;
 } {
   const text = [country ?? "", contextText ?? ""].join(" ").toLowerCase();
 
   const bahamasSignals = [
-    "bahamas", "nassau", "freeport", "paradise island",
-    "new providence", "grand bahama", "andros", "exuma", "eleuthera",
+    "bahamas",
+    "nassau",
+    "freeport",
+    "paradise island",
+    "new providence",
+    "grand bahama",
+    "andros",
+    "exuma",
+    "eleuthera",
   ];
   const caribbeanSignals = [
-    "caribbean", "caricom", "oecs", "west indies",
-    "jamaica", "barbados", "trinidad", "tobago", "guyana", "belize",
-    "suriname", "haiti", "dominican republic", "antigua", "barbuda",
-    "st lucia", "st kitts", "nevis", "grenada", "dominica", "st vincent",
-    "grenadines", "montserrat", "anguilla", "cayman", "turks and caicos",
-    "aruba", "curacao", "sint maarten",
+    "caribbean",
+    "caricom",
+    "oecs",
+    "west indies",
+    "jamaica",
+    "barbados",
+    "trinidad",
+    "tobago",
+    "guyana",
+    "belize",
+    "suriname",
+    "haiti",
+    "dominican republic",
+    "antigua",
+    "barbuda",
+    "st lucia",
+    "st kitts",
+    "nevis",
+    "grenada",
+    "dominica",
+    "st vincent",
+    "grenadines",
+    "montserrat",
+    "anguilla",
+    "cayman",
+    "turks and caicos",
+    "aruba",
+    "curacao",
+    "sint maarten",
   ];
   const sidsSignals = [
-    "small island developing", "sids", "pacific island",
-    "maldives", "mauritius", "seychelles", "cape verde", "comoros",
-    "fiji", "vanuatu", "samoa", "tonga", "kiribati", "micronesia",
+    "small island developing",
+    "sids",
+    "pacific island",
+    "maldives",
+    "mauritius",
+    "seychelles",
+    "cape verde",
+    "comoros",
+    "fiji",
+    "vanuatu",
+    "samoa",
+    "tonga",
+    "kiribati",
+    "micronesia",
     "atlantic caribbean",
   ];
   const latamSignals = [
-    "latin america", "central america", "south america",
-    "mexico", "colombia", "peru", "brazil", "ecuador", "bolivia",
-    "paraguay", "uruguay", "argentina", "chile", "venezuela",
-    "panama", "costa rica", "guatemala", "honduras", "el salvador",
-    "nicaragua", "cuba", "puerto rico",
+    "latin america",
+    "central america",
+    "south america",
+    "mexico",
+    "colombia",
+    "peru",
+    "brazil",
+    "ecuador",
+    "bolivia",
+    "paraguay",
+    "uruguay",
+    "argentina",
+    "chile",
+    "venezuela",
+    "panama",
+    "costa rica",
+    "guatemala",
+    "honduras",
+    "el salvador",
+    "nicaragua",
+    "cuba",
+    "puerto rico",
   ];
 
   for (const s of bahamasSignals) {
@@ -134,205 +272,21 @@ function computeGeoScore(country?: string | null, contextText?: string): {
 }
 
 // ── Bahamas advantage score ─────────────────────────────────────────────────
-function computeBahamasAdvantage(geographyScore: number, rawSectorScore: number): number {
+function computeBahamasAdvantage(
+  geographyScore: number,
+  rawSectorScore: number,
+): number {
   const geoFactor = geographyScore / 100;
   const sectorFactor = Math.min(Math.max(rawSectorScore, 0), 100) / 100;
-  return Math.round(Math.max(0, Math.min(100, (geoFactor * 0.65 + sectorFactor * 0.35) * 100)));
-}
-
-// ── Keyword-based scorer ─────────────────────────────────────────────────────
-function keywordScore(opp: TenderOpportunity): ScoringResult {
-  const text = [
-    opp.title, opp.description, opp.sector ?? "", opp.organization, opp.country ?? "",
-  ].join(" ").toLowerCase();
-
-  if (opp.deadline) {
-    const deadline = opp.deadline instanceof Date ? opp.deadline : new Date(opp.deadline);
-    if (deadline < new Date()) {
-      const { geographyScore, geoRegion } = computeGeoScore(opp.country, text);
-      return { fitScore: 0, recommendation: "SKIP", reasoning: "Deadline has passed — tender is expired.", geographyScore, geoRegion, bahamasAdvantageScore: 0, confidence: "LOW" };
-    }
-  }
-
-  const marketingGate = [
-    "marketing", "communications", "branding", "brand",
-    "campaign", "public relations", "advertising", "media relations",
-    "digital marketing", "social media", "creative services",
-    "content strategy", "communications strategy", "communications plan",
-    "pr ", "rebranding", "destination marketing", "tourism marketing",
-    "awareness campaign", "visibility campaign", "community engagement",
-    "stakeholder communications", "digital communications",
-  ];
-  if (!marketingGate.some((kw) => text.includes(kw))) {
-    const { geographyScore, geoRegion } = computeGeoScore(opp.country, text);
-    return { fitScore: 0, recommendation: "SKIP", reasoning: "No marketing or communications terms — not a fit for ONWRD.", geographyScore, geoRegion, bahamasAdvantageScore: 0, confidence: "LOW" };
-  }
-
-  const disqualifiers = [
-    "us citizen only", "u.s. citizen only",
-    "must be a resident of", "registered vendor in the state of",
-    "on-site weekly", "in-person attendance required at bi-weekly",
-    "must hold active secret clearance", "security clearance required",
-  ];
-  if (disqualifiers.some((kw) => text.includes(kw))) {
-    const { geographyScore, geoRegion } = computeGeoScore(opp.country, text);
-    return { fitScore: 0, recommendation: "SKIP", reasoning: "Hard disqualifier matched — eligibility restricted to local/US-only vendors.", geographyScore, geoRegion, bahamasAdvantageScore: 0, confidence: "LOW" };
-  }
-
-  const { geographyScore, geoRegion } = computeGeoScore(
-    opp.country, [opp.title, opp.description, opp.sector ?? ""].join(" "),
+  return Math.round(
+    Math.max(0, Math.min(100, (geoFactor * 0.65 + sectorFactor * 0.35) * 100)),
   );
-  const isLocalRegion = geographyScore >= 75;
-  if (!isLocalRegion) {
-    const remoteIndicators = [
-      "remote", "virtual delivery", "international bidders", "international firms",
-      "worldwide", "global firms", "open to all", "any country",
-    ];
-    const multilateralOrgs = [
-      "inter-american development bank", "idb", "world bank", "ibrd", "ifc",
-      "united nations", "undp", "unicef", "unfpa", "unwomen", "unep",
-      "european union", "eu ", "caribbean development bank", "cdb",
-      "caricom", "cto", "oecs",
-    ];
-    const hasRemote = remoteIndicators.some((kw) => text.includes(kw));
-    const isMultilateral = multilateralOrgs.some((kw) => text.includes(kw));
-    if (!hasRemote && !isMultilateral) {
-      return { fitScore: 0, recommendation: "SKIP", reasoning: "International RFP with no remote delivery or multilateral viability — delivery logistics not feasible.", geographyScore, geoRegion, bahamasAdvantageScore: 0, confidence: "LOW" };
-    }
-  }
-
-  const geoComponent = geographyScore === 100 ? 35
-    : geographyScore >= 75 ? 28
-    : geographyScore >= 60 ? 20
-    : geographyScore >= 35 ? 15
-    : 10;
-
-  const eliteSignals = [
-    "marketing", "communications", "branding", "campaign",
-    "public relations", "media relations", "media campaign", "media strategy",
-    "communications campaign", "communications strategy",
-    "marketing campaign", "marketing strategy", "brand strategy", "brand identity",
-  ];
-  const highSignals = [
-    "communication strategy", "rebranding", "advertising", "pr campaign",
-    "creative services", "creative agency", "content strategy", "copywriting",
-    "editorial", "storytelling", "messaging", "narrative",
-    "tourism", "destination marketing", "destination branding",
-    "hospitality", "visitor experience", "travel promotion",
-    "social media", "digital marketing", "digital communications",
-    "digital campaign", "online presence", "website content", "web content",
-    "video production", "multimedia", "photography", "graphic design",
-    "public awareness", "awareness campaign", "community engagement",
-    "stakeholder engagement", "behavior change", "outreach", "sensitization",
-    "social mobilization", "advocacy", "knowledge dissemination", "visibility campaign",
-  ];
-  const mediumSignals = [
-    "consulting", "advisory", "strategic communications",
-    "communications plan", "engagement plan", "engagement strategy",
-    "market research", "visibility", "documentation", "knowledge management",
-  ];
-  const weakSignals = [
-    "capacity building", "training", "assessment", "evaluation",
-    "survey", "research", "monitoring", "reporting",
-  ];
-  const negativeSignals = [
-    "construction", "civil works", "road works", "road construction",
-    "bridge", "dam", "dredging", "excavation", "drilling",
-    "water supply", "sanitation", "sewage", "wastewater",
-    "electricity", "power plant", "energy infrastructure", "solar panel",
-    "medical equipment", "pharmaceutical", "drugs", "medicine", "health supplies",
-    "office supplies", "office furniture", "stationery", "vehicles", "fleet",
-    "food supply", "food procurement", "catering", "nutrition supplies",
-    "cleaning services", "security services", "guard services",
-    "it equipment", "hardware", "network equipment", "servers", "data center",
-    "software license", "laboratory equipment", "spare parts",
-    "financial audit", "external audit", "engineering consultancy",
-    "technical feasibility", "structural engineering", "geotechnical",
-  ];
-
-  let rawCap = 0;
-  const matchedTerms: string[] = [];
-  let hasHighSignal = false;
-
-  for (const kw of eliteSignals) {
-    if (text.includes(kw)) { rawCap += 8; matchedTerms.push(kw.trim()); hasHighSignal = true; }
-  }
-  for (const kw of highSignals) {
-    if (text.includes(kw)) { rawCap += 5; matchedTerms.push(kw.trim()); hasHighSignal = true; }
-  }
-  for (const kw of mediumSignals) {
-    if (text.includes(kw)) { rawCap += 3; matchedTerms.push(kw.trim()); }
-  }
-  if (hasHighSignal) {
-    for (const kw of weakSignals) { if (text.includes(kw)) rawCap += 2; }
-  }
-  for (const kw of negativeSignals) { if (text.includes(kw)) rawCap -= 6; }
-  const capComponent = Math.max(0, Math.min(30, rawCap));
-
-  const industryTiers: Array<{ terms: string[]; pts: number }> = [
-    { terms: ["financial services", "banking", "insurance", "fintech", "investment"], pts: 20 },
-    { terms: ["tourism", "hospitality", "hotel", "resort", "travel", "visitor economy", "destination"], pts: 20 },
-    { terms: ["ministry", "government", "public sector", "national authority", "state agency"], pts: 18 },
-    { terms: ["ngo", "non-governmental", "nonprofit", "non-profit", "civil society", "foundation"], pts: 16 },
-    { terms: ["multilateral", "idb", "world bank", "undp", "unicef", "cdb", "development bank"], pts: 16 },
-    { terms: ["health", "education", "environment", "climate", "energy transition"], pts: 10 },
-  ];
-  let industryComponent = 5;
-  for (const tier of industryTiers) {
-    if (tier.terms.some((kw) => text.includes(kw))) { industryComponent = tier.pts; break; }
-  }
-
-  const scaleIndicators = ["timeline", "milestones", "deliverables", "budget", "proposal template", "scope of work", "terms of reference", "rfp", "request for proposal"];
-  const scaleMatches = scaleIndicators.filter((kw) => text.includes(kw)).length;
-  const scaleComponent = Math.min(15, Math.round((scaleMatches / scaleIndicators.length) * 15));
-
-  const baseScore = geoComponent + capComponent + industryComponent + scaleComponent;
-
-  const urgencyBoost = (() => {
-    if (!opp.deadline) return 0;
-    const daysLeft = (opp.deadline.getTime() - Date.now()) / (1000 * 60 * 60 * 24);
-    return daysLeft <= 14 ? 5 : 0;
-  })();
-
-  const fitScore = Math.min(100, baseScore + urgencyBoost);
-  const bahamasAdvantageScore = computeBahamasAdvantage(geographyScore, Math.round((capComponent / 30) * 100));
-  const recommendation = fitScore >= 60 ? "PURSUE" : fitScore >= 40 ? "CONSIDER" : "SKIP";
-
-  const hasGeoSignal = geographyScore >= 75;
-  const hasSectorSignal = capComponent >= 10;
-  const confidence = hasGeoSignal && hasSectorSignal ? "HIGH"
-    : hasGeoSignal || hasSectorSignal ? "MEDIUM"
-    : "LOW";
-
-  const geoLabel: Record<string, string> = {
-    bahamas: "🇧🇸 Bahamas", caribbean: "🌴 Caribbean",
-    sids: "🏝️ SIDS", latam: "🌎 Latin America", global: "🌐 Global",
-  };
-  const topMatches = [...new Set(matchedTerms)].slice(0, 4);
-  const reasoning = `${geoLabel[geoRegion] ?? geoRegion} (geo ${geoComponent}/35). Capabilities ${capComponent}/30. Industry ${industryComponent}/20. Scale ${scaleComponent}/15.${urgencyBoost ? ` ⏰ Urgency +${urgencyBoost}.` : ""}${topMatches.length ? ` Keywords: ${topMatches.join(", ")}.` : ""} (Keyword engine)`;
-
-  return { fitScore, recommendation, reasoning, geographyScore, geoRegion, bahamasAdvantageScore, confidence };
-}
-
-// ── Boilerplate detection ────────────────────────────────────────────────────
-// Synthetic descriptions generated by adapters (not real opportunity content)
-// should not trigger AI scoring — the AI learns nothing useful from them.
-function isBoilerplateDescription(desc: string): boolean {
-  const t = desc.trim();
-  // Too short to contain meaningful scope information
-  if (t.length < 120) return true;
-  // Common adapter-generated stub patterns
-  const stubPatterns = [
-    /^(procurement notice|consulting services?|individual consultant|expression of interest|request for (proposals?|quotations?)|rfp|notice of (procurement|intent))\s*[:.]?\s*$/i,
-    /^\[?(no description available|n\/a|tbd|to be determined|see attached|see document)\]?\.?$/i,
-    /^(opportunity|tender|contract)\s+(ref(erence)?|no\.?|number|id)[:\s]\s*[\w-]+\s*$/i,
-  ];
-  return stubPatterns.some((p) => p.test(t));
 }
 
 // ── Rescore all existing items with keyword engine ──────────────────────────
 export async function rescoreWithKeywords(): Promise<number> {
   const items = await db.select().from(discoveredTendersTable);
+  const terms = await loadActiveSearchTerms(db);
 
   let count = 0;
   for (const item of items) {
@@ -346,17 +300,20 @@ export async function rescoreWithKeywords(): Promise<number> {
       sector: item.sector ?? undefined,
       deadline: item.deadline ? new Date(item.deadline) : undefined,
     };
-    const result = keywordScore(opp);
-    await db.update(discoveredTendersTable).set({
-      fitScore: result.fitScore,
-      recommendation: result.recommendation,
-      scoringReasoning: result.reasoning,
-      geographyScore: result.geographyScore,
-      geoRegion: result.geoRegion,
-      bahamasAdvantageScore: result.bahamasAdvantageScore,
-      confidence: result.confidence,
-      updatedAt: new Date(),
-    }).where(eq(discoveredTendersTable.id, item.id));
+    const result = sharedScore(opp, terms);
+    await db
+      .update(discoveredTendersTable)
+      .set({
+        fitScore: result.fitScore,
+        recommendation: result.recommendation,
+        scoringReasoning: result.reasoning,
+        geographyScore: result.geographyScore,
+        geoRegion: result.geoRegion,
+        bahamasAdvantageScore: result.bahamasAdvantageScore,
+        confidence: result.confidence,
+        updatedAt: new Date(),
+      })
+      .where(eq(discoveredTendersTable.id, item.id));
     count++;
   }
   return count;
@@ -374,12 +331,21 @@ export async function runCrawler(sourceId?: number): Promise<{
   // DB-backed overlap prevention — atomic across restarts and instances
   const acquired = await acquireCrawlLock();
   if (!acquired) {
-    throw new Error("A crawl is already in progress — skipping to prevent overlap.");
+    throw new Error(
+      "A crawl is already in progress — skipping to prevent overlap.",
+    );
   }
 
   const sources = sourceId
-    ? await db.select().from(tenderSourcesTable).where(eq(tenderSourcesTable.id, sourceId))
-    : await db.select().from(tenderSourcesTable).where(eq(tenderSourcesTable.active, true));
+    ? await db
+        .select()
+        .from(tenderSourcesTable)
+        .where(eq(tenderSourcesTable.id, sourceId))
+    : await db
+        .select()
+        .from(tenderSourcesTable)
+        .where(eq(tenderSourcesTable.active, true));
+  const terms = await loadActiveSearchTerms(db);
 
   let totalFound = 0;
   let totalNew = 0;
@@ -389,13 +355,16 @@ export async function runCrawler(sourceId?: number): Promise<{
       const adapter = getAdapter(source.adapterType);
       if (!adapter) continue;
 
-      const [run] = await db.insert(crawlerRunsTable).values({
-        sourceId:  source.id,
-        startedAt: new Date(),
-        status:    "running",
-        aiProvider: null,
-        aiModel:    null,
-      }).returning();
+      const [run] = await db
+        .insert(crawlerRunsTable)
+        .values({
+          sourceId: source.id,
+          startedAt: new Date(),
+          status: "running",
+          aiProvider: null,
+          aiModel: null,
+        })
+        .returning();
 
       try {
         const opportunities = await adapter.fetchOpportunities();
@@ -406,102 +375,127 @@ export async function runCrawler(sourceId?: number): Promise<{
         for (const opp of opportunities) {
           // Deduplicate by externalId
           if (opp.externalId) {
-            const existing = await db.select({ id: discoveredTendersTable.id })
+            const existing = await db
+              .select({ id: discoveredTendersTable.id })
               .from(discoveredTendersTable)
               .where(eq(discoveredTendersTable.externalId, opp.externalId));
             if (existing.length > 0) continue;
           }
 
           // Deduplicate by URL
-          if (opp.url) {
-            const existingByUrl = await db.select({ id: discoveredTendersTable.id })
+          // URL-only de-duplication is a fallback for sources without stable
+          // notice IDs. Portal feeds legitimately give every notice the same
+          // listing URL, so applying both checks would retain only the first.
+          if (opp.url && !opp.externalId) {
+            const existingByUrl = await db
+              .select({ id: discoveredTendersTable.id })
               .from(discoveredTendersTable)
               .where(eq(discoveredTendersTable.url, opp.url));
             if (existingByUrl.length > 0) continue;
           }
 
-          const result = keywordScore(opp);
+          const result = sharedScore(opp, terms);
 
-          const [discovery] = await db.insert(discoveredTendersTable).values({
-            sourceId:             source.id,
-            externalId:           opp.externalId ?? null,
-            title:                opp.title,
-            organization:         opp.organization,
-            url:                  opp.url ?? null,
-            deadline:             opp.deadline ?? null,
-            description:          opp.description,
-            country:              opp.country ?? null,
-            sector:               opp.sector ?? null,
-            valueAmount:          opp.valueAmount ?? null,
-            rawData:              opp.rawData ?? null,
-            status:               "new",
-            fitScore:             result.fitScore,
-            recommendation:       result.recommendation,
-            scoringReasoning:     result.reasoning,
-            geographyScore:       result.geographyScore,
-            geoRegion:            result.geoRegion,
-            bahamasAdvantageScore: result.bahamasAdvantageScore,
-            confidence:           result.confidence,
-          }).returning({ id: discoveredTendersTable.id });
+          const [discovery] = await db
+            .insert(discoveredTendersTable)
+            .values({
+              sourceId: source.id,
+              externalId: opp.externalId ?? null,
+              title: opp.title,
+              organization: opp.organization,
+              url: opp.url ?? null,
+              deadline: opp.deadline ?? null,
+              description: opp.description,
+              country: opp.country ?? null,
+              sector: opp.sector ?? null,
+              valueAmount: opp.valueAmount ?? null,
+              rawData: opp.rawData ?? null,
+              status: "new",
+              fitScore: result.fitScore,
+              recommendation: result.recommendation,
+              scoringReasoning: result.reasoning,
+              geographyScore: result.geographyScore,
+              geoRegion: result.geoRegion,
+              bahamasAdvantageScore: result.bahamasAdvantageScore,
+              confidence: result.confidence,
+            })
+            .returning({ id: discoveredTendersTable.id });
 
           // Promote only eligible discoveries to canonical Opportunities.
           // SKIP, boilerplate, title-only, and hard-negative-dominated records
           // are stored in discovered_tenders for human review but not promoted.
           const eligibility = evaluateCrawlerEligibility({
-            title:          opp.title,
-            description:    opp.description,
+            title: opp.title,
+            description: opp.description,
             recommendation: result.recommendation,
-            deadline:       opp.deadline,
+            deadline: opp.deadline,
           });
 
           if (eligibility.eligible) {
             try {
-              const dest = eligibility.destination === "reviewing" ? "reviewing" : "new";
+              const dest =
+                eligibility.destination === "reviewing" ? "reviewing" : "new";
               await promoteDiscoveredTender(discovery.id, dest);
             } catch (promErr) {
-              const msg = promErr instanceof Error ? promErr.message : String(promErr);
-              console.warn(`[crawler] promote id=${discovery.id} failed: ${msg.slice(0, 80)}`);
+              const msg =
+                promErr instanceof Error ? promErr.message : String(promErr);
+              console.warn(
+                `[crawler] promote id=${discovery.id} failed: ${msg.slice(0, 80)}`,
+              );
             }
           } else {
             const reason = eligibility.rejectionReasons[0] ?? "ineligible";
-            console.log(`[crawler] id=${discovery.id} stored, not promoted (${reason})`);
+            console.log(
+              `[crawler] id=${discovery.id} stored, not promoted (${reason})`,
+            );
           }
 
           newCount++;
           totalNew++;
         }
 
-        await db.update(crawlerRunsTable).set({
-          completedAt:    new Date(),
-          status:         "success",
-          itemsFound:     opportunities.length,
-          itemsNew:       newCount,
-          aiCallCount:    0,
-          aiFallbackCount: 0,
-          aiQuotaError:   false,
-        }).where(eq(crawlerRunsTable.id, run.id));
+        await db
+          .update(crawlerRunsTable)
+          .set({
+            completedAt: new Date(),
+            status: opportunities.length > 0 ? "success" : "empty",
+            itemsFound: opportunities.length,
+            itemsNew: newCount,
+            aiCallCount: 0,
+            aiFallbackCount: 0,
+            aiQuotaError: false,
+          })
+          .where(eq(crawlerRunsTable.id, run.id));
 
-        await db.update(tenderSourcesTable).set({
-          lastCheckedAt:   new Date(),
-          lastSuccessAt:   new Date(),
-          itemsFoundCount: source.itemsFoundCount + newCount,
-          updatedAt:       new Date(),
-        }).where(eq(tenderSourcesTable.id, source.id));
-
+        await db
+          .update(tenderSourcesTable)
+          .set({
+            lastCheckedAt: new Date(),
+            ...(opportunities.length > 0 ? { lastSuccessAt: new Date() } : {}),
+            itemsFoundCount: source.itemsFoundCount + newCount,
+            updatedAt: new Date(),
+          })
+          .where(eq(tenderSourcesTable.id, source.id));
       } catch (err) {
-        await db.update(crawlerRunsTable).set({
-          completedAt:    new Date(),
-          status:         "failed",
-          errorMessage:   String(err instanceof Error ? err.message : err),
-          aiCallCount:    0,
-          aiFallbackCount: 0,
-          aiQuotaError:   false,
-        }).where(eq(crawlerRunsTable.id, run.id));
+        await db
+          .update(crawlerRunsTable)
+          .set({
+            completedAt: new Date(),
+            status: "failed",
+            errorMessage: String(err instanceof Error ? err.message : err),
+            aiCallCount: 0,
+            aiFallbackCount: 0,
+            aiQuotaError: false,
+          })
+          .where(eq(crawlerRunsTable.id, run.id));
 
-        await db.update(tenderSourcesTable).set({
-          lastCheckedAt: new Date(),
-          updatedAt:     new Date(),
-        }).where(eq(tenderSourcesTable.id, source.id));
+        await db
+          .update(tenderSourcesTable)
+          .set({
+            lastCheckedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(tenderSourcesTable.id, source.id));
       }
     }
   } finally {
@@ -509,12 +503,12 @@ export async function runCrawler(sourceId?: number): Promise<{
   }
 
   return {
-    total:          totalFound,
-    newItems:       totalNew,
-    sources:        sources.length,
-    aiCallCount:    0,
+    total: totalFound,
+    newItems: totalNew,
+    sources: sources.length,
+    aiCallCount: 0,
     aiFallbackCount: 0,
-    quotaErrorHit:  false,
+    quotaErrorHit: false,
   };
 }
 
@@ -522,11 +516,88 @@ export async function runCrawler(sourceId?: number): Promise<{
 export async function seedDefaultSources(): Promise<void> {
   const existing = await db.select().from(tenderSourcesTable);
   if (existing.length > 0) {
+    const canonicalMetadata: Record<string, { name: string; url: string }> = {
+      world_bank: {
+        name: "World Bank Procurement",
+        url: "https://search.worldbank.org/api/v2/procnotices",
+      },
+      ungm: {
+        name: "UNDP Procurement Notices",
+        url: "https://procurement-notices.undp.org/",
+      },
+      cdb: {
+        name: "Caribbean Development Bank",
+        url: "https://www.caribank.org/work-with-us/procurement/procurement-notices",
+      },
+      caricom: {
+        name: "CARICOM Secretariat",
+        url: "https://caricom.org/procurement-notices",
+      },
+      barbados_bonfire: {
+        name: "Barbados Government Procurement",
+        url: "https://gov-bb.bonfirehub.com/portal/?tab=openOpportunities",
+      },
+      bahamas_bonfire: {
+        name: "Bahamas eProcurement",
+        url: "https://bahamas.bonfirehub.com/portal/?tab=openOpportunities",
+      },
+    };
+
+    // Retire sources that are not opportunity feeds. Keep their rows for run
+    // history; the health view makes the disabled state explicit.
+    for (const source of existing) {
+      if (
+        ["bahamas_gov", "idb"].includes(source.adapterType) &&
+        source.active
+      ) {
+        await db
+          .update(tenderSourcesTable)
+          .set({ active: false, updatedAt: new Date() })
+          .where(eq(tenderSourcesTable.id, source.id));
+      }
+      const metadata = canonicalMetadata[source.adapterType];
+      if (
+        metadata &&
+        (source.name !== metadata.name || source.url !== metadata.url)
+      ) {
+        await db
+          .update(tenderSourcesTable)
+          .set({ ...metadata, updatedAt: new Date() })
+          .where(eq(tenderSourcesTable.id, source.id));
+      }
+    }
     const existingTypes = new Set(existing.map((s) => s.adapterType));
     const newSources = [
-      { name: "Caribbean Tourism Organization", sourceType: "regional", url: "https://www.caribtourism.com/", adapterType: "cto" },
-      { name: "CARICOM Secretariat", sourceType: "regional", url: "https://caricom.org/", adapterType: "caricom" },
-      { name: "EU Caribbean Development Fund", sourceType: "development_fund", url: "https://www.cariforum.org/", adapterType: "eu_caribbean" },
+      {
+        name: "Caribbean Tourism Organization",
+        sourceType: "regional",
+        url: "https://www.caribtourism.com/",
+        adapterType: "cto",
+      },
+      {
+        name: "CARICOM Secretariat",
+        sourceType: "regional",
+        url: "https://caricom.org/",
+        adapterType: "caricom",
+      },
+      {
+        name: "EU Caribbean Development Fund",
+        sourceType: "development_fund",
+        url: "https://www.cariforum.org/",
+        adapterType: "eu_caribbean",
+      },
+      {
+        name: "Barbados Government Procurement",
+        sourceType: "government",
+        url: "https://gov-bb.bonfirehub.com/portal/?tab=openOpportunities",
+        adapterType: "barbados_bonfire",
+      },
+      {
+        name: "Bahamas eProcurement",
+        sourceType: "government",
+        url: "https://bahamas.bonfirehub.com/portal/?tab=openOpportunities",
+        adapterType: "bahamas_bonfire",
+      },
     ];
     for (const s of newSources) {
       if (!existingTypes.has(s.adapterType)) {
@@ -537,18 +608,67 @@ export async function seedDefaultSources(): Promise<void> {
   }
 
   const defaults = [
-    { name: "World Bank Procurement", sourceType: "development_bank", url: "https://search.worldbank.org/api/v2/procnotices", adapterType: "world_bank" },
-    { name: "UNDP Procurement Notices", sourceType: "un", url: "https://procurement-notices.undp.org/", adapterType: "ungm" },
-    { name: "Inter-American Development Bank", sourceType: "development_bank", url: "https://www.iadb.org/en/projects/all", adapterType: "idb" },
-    { name: "Caribbean Development Bank", sourceType: "development_bank", url: "https://www.caribank.org/", adapterType: "cdb" },
-    { name: "Bahamas Government Procurement", sourceType: "government", url: "https://www.bahamas.gov.bs/wps/portal/public/gov/government/news", adapterType: "bahamas_gov" },
-    { name: "Caribbean Tourism Organization", sourceType: "regional", url: "https://www.caribtourism.com/", adapterType: "cto" },
-    { name: "CARICOM Secretariat", sourceType: "regional", url: "https://caricom.org/", adapterType: "caricom" },
-    { name: "EU Caribbean Development Fund", sourceType: "development_fund", url: "https://www.cariforum.org/", adapterType: "eu_caribbean" },
+    {
+      name: "World Bank Procurement",
+      sourceType: "development_bank",
+      url: "https://search.worldbank.org/api/v2/procnotices",
+      adapterType: "world_bank",
+    },
+    {
+      name: "UNDP Procurement Notices",
+      sourceType: "un",
+      url: "https://procurement-notices.undp.org/",
+      adapterType: "ungm",
+    },
+    {
+      name: "Inter-American Development Bank (projects — disabled)",
+      sourceType: "development_bank",
+      url: "https://www.iadb.org/en/projects/all",
+      adapterType: "idb",
+      active: false,
+    },
+    {
+      name: "Caribbean Development Bank",
+      sourceType: "development_bank",
+      url: "https://www.caribank.org/work-with-us/procurement/procurement-notices",
+      adapterType: "cdb",
+    },
+    {
+      name: "Bahamas eProcurement",
+      sourceType: "government",
+      url: "https://bahamas.bonfirehub.com/portal/?tab=openOpportunities",
+      adapterType: "bahamas_bonfire",
+    },
+    {
+      name: "Barbados Government Procurement",
+      sourceType: "government",
+      url: "https://gov-bb.bonfirehub.com/portal/?tab=openOpportunities",
+      adapterType: "barbados_bonfire",
+    },
+    {
+      name: "Caribbean Tourism Organization",
+      sourceType: "regional",
+      url: "https://www.caribtourism.com/",
+      adapterType: "cto",
+    },
+    {
+      name: "CARICOM Secretariat",
+      sourceType: "regional",
+      url: "https://caricom.org/",
+      adapterType: "caricom",
+    },
+    {
+      name: "EU Caribbean Development Fund",
+      sourceType: "development_fund",
+      url: "https://www.cariforum.org/",
+      adapterType: "eu_caribbean",
+    },
   ];
 
   for (const s of defaults) {
-    await db.insert(tenderSourcesTable).values({ ...s, active: true });
+    await db
+      .insert(tenderSourcesTable)
+      .values({ ...s, active: s.active ?? true });
   }
 }
 
@@ -562,25 +682,58 @@ export async function seedDefaultSearchProfiles(): Promise<void> {
     {
       name: "Communications & Marketing",
       description: "Core ONWRD practice area",
-      keywords: JSON.stringify(["communications", "marketing", "campaign", "branding", "media", "public awareness", "digital engagement", "stakeholder engagement", "creative", "content"]),
+      keywords: JSON.stringify([
+        "communications",
+        "communication services",
+        "marketing",
+        "campaign",
+        "branding",
+        "media",
+        "public awareness",
+        "digital engagement",
+        "stakeholder engagement",
+        "creative",
+        "content",
+      ]),
       excludedKeywords: JSON.stringify([]),
     },
     {
       name: "Development Sector",
       description: "NGO/multilateral comms work",
-      keywords: JSON.stringify(["community engagement", "behavior change", "knowledge dissemination", "capacity building", "social impact", "awareness campaign"]),
+      keywords: JSON.stringify([
+        "community engagement",
+        "behavior change",
+        "knowledge dissemination",
+        "capacity building",
+        "social impact",
+        "awareness campaign",
+      ]),
       excludedKeywords: JSON.stringify([]),
     },
     {
       name: "Tourism & Destination",
       description: "Tourism marketing opportunities",
-      keywords: JSON.stringify(["destination marketing", "tourism", "visitor experience", "brand strategy", "promotion", "hospitality"]),
+      keywords: JSON.stringify([
+        "destination marketing",
+        "tourism",
+        "visitor experience",
+        "brand strategy",
+        "promotion",
+        "hospitality",
+      ]),
       excludedKeywords: JSON.stringify([]),
     },
     {
       name: "Bahamas & Caribbean",
       description: "Geo-priority opportunities",
-      keywords: JSON.stringify(["bahamas", "caribbean", "caricom", "oecs", "cdb", "cto"]),
+      keywords: JSON.stringify([
+        "bahamas",
+        "caribbean",
+        "caricom",
+        "oecs",
+        "cdb",
+        "cto",
+      ]),
       excludedKeywords: JSON.stringify([]),
     },
   ];

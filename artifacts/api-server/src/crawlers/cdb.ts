@@ -1,7 +1,10 @@
-import { TenderSourceAdapter, TenderOpportunity, safeFetch, stripHtml } from "./base-adapter.js";
+import {
+  TenderSourceAdapter,
+  TenderOpportunity,
+  safeFetch,
+  stripHtml,
+} from "./base-adapter.js";
 
-// caribank.org/procurement returns 404. This adapter targets CDB's news/projects
-// page for procurement-adjacent announcements, and falls back to press releases.
 export class CDBAdapter implements TenderSourceAdapter {
   adapterType = "cdb";
 
@@ -9,9 +12,8 @@ export class CDBAdapter implements TenderSourceAdapter {
     const results: TenderOpportunity[] = [];
 
     const urls = [
-      "https://www.caribank.org/news-and-events",
-      "https://www.caribank.org/projects-and-operations",
-      "https://www.caribank.org/",
+      "https://www.caribank.org/work-with-us/procurement/procurement-notices",
+      "https://www.caribank.org/work-with-us/procurement/general-procurement-notices",
     ];
 
     for (const url of urls) {
@@ -26,36 +28,58 @@ export class CDBAdapter implements TenderSourceAdapter {
         const html = await r.text();
         if (html.length < 500) continue;
 
-        // Look for article/card links mentioning procurement, tender, consulting, RFP
-        const linkPattern =
-          /<a[^>]+href="([^"]*(?:procur|tender|rfp|consult|bid|contract|grant|project)[^"]*)"[^>]*>([\s\S]*?)<\/a>/gi;
-        let match;
+        const rowPattern = /<tr>([\s\S]*?)<\/tr>/gi;
+        let match: RegExpExecArray | null;
         const seen = new Set<string>();
 
-        while ((match = linkPattern.exec(html)) !== null) {
-          const href = match[1];
-          const rawTitle = stripHtml(match[2], 200);
+        while ((match = rowPattern.exec(html)) !== null) {
+          const block = match[1];
+          const link = block.match(
+            /href="([^"]*\/procurement\/(?:general-)?procurement-notices\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/i,
+          );
+          if (!link) continue;
+          const href = link[1];
+          const rawTitle = stripHtml(link[2], 300);
           if (!rawTitle || rawTitle.length < 10) continue;
           if (seen.has(rawTitle)) continue;
           seen.add(rawTitle);
 
-          const fullUrl = href.startsWith("http") ? href : `https://www.caribank.org${href}`;
+          const fullUrl = href.startsWith("http")
+            ? href
+            : `https://www.caribank.org${href}`;
+          const cells = [...block.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map(
+            (m) => stripHtml(m[1], 300),
+          );
+          const deadlineMatch = block.match(/<time[^>]+datetime="([^"]+)"/i);
+          let detailText = "";
+          try {
+            const detail = await safeFetch(fullUrl, {
+              headers: { Accept: "text/html" },
+            });
+            if (detail.ok) detailText = stripHtml(await detail.text(), 5000);
+          } catch {
+            /* list-page fields are still useful */
+          }
 
           results.push({
             externalId: `cdb-${Buffer.from(rawTitle.slice(0, 40)).toString("base64").slice(0, 16)}`,
             title: rawTitle,
             organization: "Caribbean Development Bank",
             url: fullUrl,
-            description: `Caribbean Development Bank announcement: ${rawTitle}`,
-            country: "Caribbean",
-            sector: "Development Finance",
+            deadline: deadlineMatch ? new Date(deadlineMatch[1]) : undefined,
+            description: detailText || `${rawTitle}. ${cells.join(". ")}`,
+            country: cells[2] || "Caribbean",
+            sector: cells[1] || "Development Finance",
+            rawData: { procurementType: cells[3] ?? null },
           });
 
           if (results.length >= 20) break;
         }
 
         if (results.length > 0) break;
-      } catch { /* try next */ }
+      } catch (error) {
+        if (url === urls[urls.length - 1]) throw error;
+      }
     }
 
     return results;

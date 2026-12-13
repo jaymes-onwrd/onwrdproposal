@@ -1,4 +1,9 @@
-import { TenderSourceAdapter, TenderOpportunity, safeFetch, stripHtml } from "./base-adapter.js";
+import {
+  TenderSourceAdapter,
+  TenderOpportunity,
+  safeFetch,
+  stripHtml,
+} from "./base-adapter.js";
 
 // Replaces the non-functional UNGM scraper with UNDP Procurement Notices,
 // which has server-rendered HTML and notice listings accessible without JS.
@@ -15,7 +20,7 @@ export class UNGMAdapter implements TenderSourceAdapter {
           Accept: "text/html",
         },
       });
-      if (!r.ok) return results;
+      if (!r.ok) throw new Error(`UNDP procurement returned ${r.status}`);
 
       const html = await r.text();
 
@@ -29,7 +34,9 @@ export class UNGMAdapter implements TenderSourceAdapter {
         const path = match[1];
         const noticeId = match[2];
         // Strip leading "Title" label that appears in UNDP table cells
-        const rawTitle = stripHtml(match[3], 250).replace(/^Title\s+/i, "").trim();
+        const rawTitle = stripHtml(match[3], 250)
+          .replace(/^Title\s+/i, "")
+          .trim();
 
         if (!noticeId || !rawTitle || rawTitle.length < 8) continue;
         if (seen.has(noticeId)) continue;
@@ -37,30 +44,48 @@ export class UNGMAdapter implements TenderSourceAdapter {
 
         // Detect Caribbean/Bahamas mentions in the title for geographic scoring boost
         const titleLower = rawTitle.toLowerCase();
-        const country =
-          titleLower.includes("bahamas")   ? "Bahamas" :
-          titleLower.includes("caribbean") ? "Caribbean" :
-          titleLower.includes("jamaica")   ? "Jamaica" :
-          titleLower.includes("barbados")  ? "Barbados" :
-          titleLower.includes("trinidad")  ? "Trinidad and Tobago" :
-          titleLower.includes("guyana")    ? "Guyana" :
-          titleLower.includes("belize")    ? "Belize" :
-          "International";
+        const country = titleLower.includes("bahamas")
+          ? "Bahamas"
+          : titleLower.includes("caribbean")
+            ? "Caribbean"
+            : titleLower.includes("jamaica")
+              ? "Jamaica"
+              : titleLower.includes("barbados")
+                ? "Barbados"
+                : titleLower.includes("trinidad")
+                  ? "Trinidad and Tobago"
+                  : titleLower.includes("guyana")
+                    ? "Guyana"
+                    : titleLower.includes("belize")
+                      ? "Belize"
+                      : "International";
+
+        const fullUrl = `https://procurement-notices.undp.org/${path}`;
+        let detail = "";
+        try {
+          const detailResponse = await safeFetch(fullUrl, {
+            headers: { Accept: "text/html" },
+          });
+          if (detailResponse.ok)
+            detail = stripHtml(await detailResponse.text(), 5000);
+        } catch {
+          /* retain the listing item */
+        }
 
         results.push({
           externalId: `undp-${noticeId}`,
           title: rawTitle,
           organization: "UNDP",
-          url: `https://procurement-notices.undp.org/${path}`,
-          description: `UNDP procurement notice: ${rawTitle}`,
+          url: fullUrl,
+          description: detail || `UNDP procurement notice: ${rawTitle}`,
           country,
           sector: "United Nations",
         });
 
         if (results.length >= 30) break;
       }
-    } catch {
-      /* return empty on failure */
+    } catch (error) {
+      throw error instanceof Error ? error : new Error(String(error));
     }
 
     return results;

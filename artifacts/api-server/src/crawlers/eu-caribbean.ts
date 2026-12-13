@@ -1,4 +1,9 @@
-import { TenderSourceAdapter, TenderOpportunity, safeFetch, stripHtml } from "./base-adapter.js";
+import {
+  TenderSourceAdapter,
+  TenderOpportunity,
+  safeFetch,
+  stripHtml,
+} from "./base-adapter.js";
 
 // EU Caribbean Development Funding — monitors EU-funded projects in the Caribbean
 // requiring communications, visibility, outreach, and community engagement services.
@@ -28,14 +33,22 @@ export class EUCaribbeanAdapter implements TenderSourceAdapter {
         const html = await r.text();
         if (html.length < 500) continue;
 
-        const linkPattern =
-          /<a[^>]+href="([^"#][^"]*)"[^>]*>([\s\S]*?)<\/a>/gi;
+        const linkPattern = /<a[^>]+href="([^"#][^"]*)"[^>]*>([\s\S]*?)<\/a>/gi;
         let match;
         const seen = new Set<string>();
 
         const relevantTerms = [
-          "communic", "visib", "awareness", "outreach", "campaign",
-          "brand", "media", "engagement", "consult", "tender", "rfp",
+          "communic",
+          "visib",
+          "awareness",
+          "outreach",
+          "campaign",
+          "brand",
+          "media",
+          "engagement",
+          "consult",
+          "tender",
+          "rfp",
         ];
 
         while ((match = linkPattern.exec(html)) !== null) {
@@ -45,7 +58,9 @@ export class EUCaribbeanAdapter implements TenderSourceAdapter {
 
           const titleLower = rawTitle.toLowerCase();
           const hrefLower = href.toLowerCase();
-          const hasSignal = relevantTerms.some((t) => titleLower.includes(t) || hrefLower.includes(t));
+          const hasSignal = relevantTerms.some(
+            (t) => titleLower.includes(t) || hrefLower.includes(t),
+          );
           if (!hasSignal) continue;
 
           if (seen.has(rawTitle)) continue;
@@ -55,13 +70,25 @@ export class EUCaribbeanAdapter implements TenderSourceAdapter {
             ? href
             : `${new URL(url).origin}${href.startsWith("/") ? "" : "/"}${href}`;
 
+          let detail = "";
+          try {
+            const detailResponse = await safeFetch(fullUrl, {
+              headers: { Accept: "text/html" },
+            });
+            if (detailResponse.ok)
+              detail = stripHtml(await detailResponse.text(), 5000);
+          } catch {
+            /* retain listing fields */
+          }
+
           results.push({
-            externalId: `eucari-${Buffer.from((rawTitle + href).slice(0, 40)).toString("base64").slice(0, 16)}`,
+            externalId: `eucari-${Buffer.from((rawTitle + href).slice(0, 40))
+              .toString("base64")
+              .slice(0, 16)}`,
             title: rawTitle,
             organization: "EU Caribbean Development Fund",
             url: fullUrl,
-            // Real scope from page fetch only — no synthetic marketing assumption
-            description: `EU Caribbean funding notice: ${rawTitle}`,
+            description: detail || `EU Caribbean funding notice: ${rawTitle}`,
             country: "Caribbean",
             sector: "Development Communications",
             rawData: {
@@ -74,7 +101,9 @@ export class EUCaribbeanAdapter implements TenderSourceAdapter {
         }
 
         if (results.length > 0) break;
-      } catch { /* try next URL */ }
+      } catch {
+        /* try next URL */
+      }
     }
 
     return results;

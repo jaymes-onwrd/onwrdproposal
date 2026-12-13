@@ -8,28 +8,46 @@ import {
   tenderDigestSettingsTable,
 } from "@workspace/db";
 import { eq, desc, and, gte } from "drizzle-orm";
-import { runCrawler, rescoreWithKeywords, isCrawlRunning } from "../crawlers/index.js";
+import {
+  runCrawler,
+  rescoreWithKeywords,
+  isCrawlRunning,
+} from "../crawlers/index.js";
 import { promoteDiscoveredTender } from "../lib/promote-discovered-tender.js";
+import { sendDigestEmail } from "../crawlers/scheduler.js";
 
 const router = Router();
 
 // ── Tender Sources ─────────────────────────────────────────────────────────
 router.get("/tender-sources", async (req, res) => {
-  const sources = await db.select().from(tenderSourcesTable).orderBy(tenderSourcesTable.name);
+  const sources = await db
+    .select()
+    .from(tenderSourcesTable)
+    .orderBy(tenderSourcesTable.name);
   res.json(sources);
 });
 
 router.post("/tender-sources", async (req, res) => {
   const { name, sourceType, url, adapterType } = req.body as {
-    name: string; sourceType: string; url: string; adapterType: string;
+    name: string;
+    sourceType: string;
+    url: string;
+    adapterType: string;
   };
   if (!name || !url || !adapterType) {
     res.status(400).json({ error: "name, url, adapterType required" });
     return;
   }
-  const [created] = await db.insert(tenderSourcesTable).values({
-    name, sourceType: sourceType ?? "other", url, adapterType, active: true,
-  }).returning();
+  const [created] = await db
+    .insert(tenderSourcesTable)
+    .values({
+      name,
+      sourceType: sourceType ?? "other",
+      url,
+      adapterType,
+      active: true,
+    })
+    .returning();
   res.status(201).json(created);
 });
 
@@ -38,13 +56,22 @@ router.patch("/tender-sources/:id", async (req, res) => {
   const updates: Record<string, unknown> = { updatedAt: new Date() };
   if (req.body.active !== undefined) updates.active = req.body.active;
   if (req.body.name) updates.name = req.body.name;
-  const [updated] = await db.update(tenderSourcesTable).set(updates).where(eq(tenderSourcesTable.id, id)).returning();
-  if (!updated) { res.status(404).json({ error: "Not found" }); return; }
+  const [updated] = await db
+    .update(tenderSourcesTable)
+    .set(updates)
+    .where(eq(tenderSourcesTable.id, id))
+    .returning();
+  if (!updated) {
+    res.status(404).json({ error: "Not found" });
+    return;
+  }
   res.json(updated);
 });
 
 router.delete("/tender-sources/:id", async (req, res) => {
-  await db.delete(tenderSourcesTable).where(eq(tenderSourcesTable.id, Number(req.params.id)));
+  await db
+    .delete(tenderSourcesTable)
+    .where(eq(tenderSourcesTable.id, Number(req.params.id)));
   res.status(204).end();
 });
 
@@ -52,31 +79,43 @@ router.delete("/tender-sources/:id", async (req, res) => {
 router.post("/tender-intelligence/rescore", async (req, res) => {
   try {
     const count = await rescoreWithKeywords();
-    res.json({ message: `Re-scored ${count} items using keyword engine`, count });
+    res.json({
+      message: `Re-scored ${count} items using the canonical fit model`,
+      count,
+    });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    res
+      .status(500)
+      .json({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 
 // ── Manual crawl trigger ───────────────────────────────────────────────────
 router.post("/tender-intelligence/crawl", async (req, res) => {
   if (await isCrawlRunning()) {
-    res.status(409).json({ error: "A crawl is already in progress. Please wait for it to finish." });
+    res.status(409).json({
+      error: "A crawl is already in progress. Please wait for it to finish.",
+    });
     return;
   }
 
   const sourceId = req.body?.sourceId ? Number(req.body.sourceId) : undefined;
   res.json({ message: "Crawl started in background" });
 
-  void runCrawler(sourceId).then((result) => {
-    console.log(
-      `[manual-crawl] Done. ${result.newItems} new. ` +
-      `AI calls: ${result.aiCallCount}, fallbacks: ${result.aiFallbackCount}` +
-      `${result.quotaErrorHit ? " ⚠ quota error — circuit opened" : ""}`
-    );
-  }).catch((err) => {
-    console.error("[manual-crawl] failed:", err instanceof Error ? err.message : String(err));
-  });
+  void runCrawler(sourceId)
+    .then((result) => {
+      console.log(
+        `[manual-crawl] Done. ${result.newItems} new. ` +
+          `AI calls: ${result.aiCallCount}, fallbacks: ${result.aiFallbackCount}` +
+          `${result.quotaErrorHit ? " ⚠ quota error — circuit opened" : ""}`,
+      );
+    })
+    .catch((err) => {
+      console.error(
+        "[manual-crawl] failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+    });
 });
 
 // ── Crawler run history ────────────────────────────────────────────────────
@@ -89,6 +128,40 @@ router.get("/crawler-runs", async (req, res) => {
   res.json(runs);
 });
 
+router.get("/tender-intelligence/health", async (_req, res) => {
+  const sources = await db
+    .select()
+    .from(tenderSourcesTable)
+    .orderBy(tenderSourcesTable.name);
+  const runs = await db
+    .select()
+    .from(crawlerRunsTable)
+    .orderBy(desc(crawlerRunsTable.startedAt))
+    .limit(250);
+  const now = Date.now();
+  const health = sources.map((source) => {
+    const latest = runs.find((run) => run.sourceId === source.id) ?? null;
+    const successAgeHours = source.lastSuccessAt
+      ? Math.round((now - new Date(source.lastSuccessAt).getTime()) / 3_600_000)
+      : null;
+    const state = !source.active
+      ? "disabled"
+      : latest?.status === "failed"
+        ? "failed"
+        : latest?.status === "empty"
+          ? "empty"
+          : successAgeHours === null || successAgeHours > 48
+            ? "stale"
+            : "healthy";
+    return { ...source, latestRun: latest, successAgeHours, state };
+  });
+  res.json({
+    healthy: health.filter((source) => source.state === "healthy").length,
+    totalActive: health.filter((source) => source.active).length,
+    sources: health,
+  });
+});
+
 // ── Discovered Tenders ─────────────────────────────────────────────────────
 router.get("/discovered-tenders", async (req, res) => {
   const status = req.query.status as string | undefined;
@@ -98,12 +171,20 @@ router.get("/discovered-tenders", async (req, res) => {
 
   const conditions = [];
   if (status) conditions.push(eq(discoveredTendersTable.status, status));
-  if (minScore !== undefined) conditions.push(gte(discoveredTendersTable.fitScore, minScore));
+  if (minScore !== undefined)
+    conditions.push(gte(discoveredTendersTable.fitScore, minScore));
 
-  const results = await (conditions.length > 0
-    ? query.where(conditions.length === 1 ? conditions[0] : and(...conditions))
-    : query)
-    .orderBy(desc(discoveredTendersTable.fitScore), desc(discoveredTendersTable.createdAt))
+  const results = await (
+    conditions.length > 0
+      ? query.where(
+          conditions.length === 1 ? conditions[0] : and(...conditions),
+        )
+      : query
+  )
+    .orderBy(
+      desc(discoveredTendersTable.fitScore),
+      desc(discoveredTendersTable.createdAt),
+    )
     .limit(100);
 
   res.json(results);
@@ -114,22 +195,90 @@ router.get("/discovered-tenders/:id", async (req, res) => {
     .select()
     .from(discoveredTendersTable)
     .where(eq(discoveredTendersTable.id, Number(req.params.id)));
-  if (!item) { res.status(404).json({ error: "Not found" }); return; }
+  if (!item) {
+    res.status(404).json({ error: "Not found" });
+    return;
+  }
   res.json(item);
 });
 
 router.patch("/discovered-tenders/:id", async (req, res) => {
   const id = Number(req.params.id);
-  const { status } = req.body as { status?: string };
+  const { status, feedbackReason, feedbackNotes } = req.body as {
+    status?: string;
+    feedbackReason?: string;
+    feedbackNotes?: string;
+  };
+  const [existing] = await db
+    .select()
+    .from(discoveredTendersTable)
+    .where(eq(discoveredTendersTable.id, id));
+  if (!existing) {
+    res.status(404).json({ error: "Not found" });
+    return;
+  }
   const updates: Record<string, unknown> = { updatedAt: new Date() };
   if (status) updates.status = status;
+  if (feedbackReason || feedbackNotes) {
+    const previous =
+      existing.rawData && typeof existing.rawData === "object"
+        ? existing.rawData
+        : {};
+    updates.rawData = {
+      ...previous,
+      feedback: {
+        reason: feedbackReason ?? null,
+        notes: feedbackNotes ?? null,
+        reviewedAt: new Date().toISOString(),
+      },
+    };
+  }
   const [updated] = await db
     .update(discoveredTendersTable)
     .set(updates)
     .where(eq(discoveredTendersTable.id, id))
     .returning();
-  if (!updated) { res.status(404).json({ error: "Not found" }); return; }
+  if (!updated) {
+    res.status(404).json({ error: "Not found" });
+    return;
+  }
   res.json(updated);
+});
+
+router.get("/tender-intelligence/quality-metrics", async (_req, res) => {
+  const since = new Date(Date.now() - 28 * 24 * 60 * 60 * 1000);
+  const items = await db
+    .select()
+    .from(discoveredTendersTable)
+    .where(gte(discoveredTendersTable.createdAt, since));
+  const actionable = items.filter((item) =>
+    ["PURSUE", "CONSIDER"].includes(item.recommendation ?? ""),
+  );
+  const accepted = items.filter(
+    (item) => item.status === "saved" || item.opportunityId !== null,
+  );
+  const dismissed = items.filter((item) => item.status === "dismissed");
+  const reasons: Record<string, number> = {};
+  for (const item of dismissed) {
+    const raw = item.rawData as {
+      feedback?: { reason?: string | null };
+    } | null;
+    const reason = raw?.feedback?.reason ?? "unclassified";
+    reasons[reason] = (reasons[reason] ?? 0) + 1;
+  }
+  res.json({
+    windowDays: 28,
+    discovered: items.length,
+    actionable: actionable.length,
+    accepted: accepted.length,
+    dismissed: dismissed.length,
+    acceptanceRate:
+      actionable.length > 0
+        ? Number((accepted.length / actionable.length).toFixed(3))
+        : 0,
+    acceptedPerWeek: Number((accepted.length / 4).toFixed(2)),
+    dismissalReasons: reasons,
+  });
 });
 
 // ── Promote discovered tender to canonical Opportunity ─────────────────────
@@ -137,7 +286,10 @@ router.patch("/discovered-tenders/:id", async (req, res) => {
 // Concurrent callers are serialised by SELECT FOR UPDATE inside the service.
 router.post("/discovered-tenders/:id/promote", async (req, res) => {
   const id = Number(req.params.id);
-  if (isNaN(id)) { res.status(400).json({ error: "Invalid id" }); return; }
+  if (isNaN(id)) {
+    res.status(400).json({ error: "Invalid id" });
+    return;
+  }
   try {
     const result = await promoteDiscoveredTender(id);
     res.json(result);
@@ -152,21 +304,33 @@ router.post("/discovered-tenders/:id/promote", async (req, res) => {
 
 // ── Search Profiles ────────────────────────────────────────────────────────
 router.get("/tender-search-profiles", async (req, res) => {
-  const profiles = await db.select().from(tenderSearchProfilesTable).orderBy(tenderSearchProfilesTable.name);
+  const profiles = await db
+    .select()
+    .from(tenderSearchProfilesTable)
+    .orderBy(tenderSearchProfilesTable.name);
   res.json(profiles);
 });
 
 router.post("/tender-search-profiles", async (req, res) => {
   const { name, description, keywords, excludedKeywords } = req.body as {
-    name: string; description?: string; keywords?: string[]; excludedKeywords?: string[];
+    name: string;
+    description?: string;
+    keywords?: string[];
+    excludedKeywords?: string[];
   };
-  if (!name) { res.status(400).json({ error: "name required" }); return; }
-  const [created] = await db.insert(tenderSearchProfilesTable).values({
-    name,
-    description: description ?? "",
-    keywords: JSON.stringify(keywords ?? []),
-    excludedKeywords: JSON.stringify(excludedKeywords ?? []),
-  }).returning();
+  if (!name) {
+    res.status(400).json({ error: "name required" });
+    return;
+  }
+  const [created] = await db
+    .insert(tenderSearchProfilesTable)
+    .values({
+      name,
+      description: description ?? "",
+      keywords: JSON.stringify(keywords ?? []),
+      excludedKeywords: JSON.stringify(excludedKeywords ?? []),
+    })
+    .returning();
   res.status(201).json(created);
 });
 
@@ -177,19 +341,25 @@ router.patch("/tender-search-profiles/:id", async (req, res) => {
   if (b.name) updates.name = b.name;
   if (b.description !== undefined) updates.description = b.description;
   if (Array.isArray(b.keywords)) updates.keywords = JSON.stringify(b.keywords);
-  if (Array.isArray(b.excludedKeywords)) updates.excludedKeywords = JSON.stringify(b.excludedKeywords);
+  if (Array.isArray(b.excludedKeywords))
+    updates.excludedKeywords = JSON.stringify(b.excludedKeywords);
   if (b.active !== undefined) updates.active = b.active;
   const [updated] = await db
     .update(tenderSearchProfilesTable)
     .set(updates)
     .where(eq(tenderSearchProfilesTable.id, id))
     .returning();
-  if (!updated) { res.status(404).json({ error: "Not found" }); return; }
+  if (!updated) {
+    res.status(404).json({ error: "Not found" });
+    return;
+  }
   res.json(updated);
 });
 
 router.delete("/tender-search-profiles/:id", async (req, res) => {
-  await db.delete(tenderSearchProfilesTable).where(eq(tenderSearchProfilesTable.id, Number(req.params.id)));
+  await db
+    .delete(tenderSearchProfilesTable)
+    .where(eq(tenderSearchProfilesTable.id, Number(req.params.id)));
   res.status(204).end();
 });
 
@@ -197,10 +367,13 @@ router.delete("/tender-search-profiles/:id", async (req, res) => {
 async function getOrCreateDigestSettings() {
   const [existing] = await db.select().from(tenderDigestSettingsTable).limit(1);
   if (existing) return existing;
-  const [created] = await db.insert(tenderDigestSettingsTable).values({
-    emails: JSON.stringify(["j.aymes@onwrdadvisors.com"]),
-    enabled: true,
-  }).returning();
+  const [created] = await db
+    .insert(tenderDigestSettingsTable)
+    .values({
+      emails: JSON.stringify(["j.aymes@onwrdadvisors.com"]),
+      enabled: true,
+    })
+    .returning();
   return created;
 }
 
@@ -209,190 +382,40 @@ router.get("/tender-digest-settings", async (_req, res) => {
   res.json({ ...settings, emails: JSON.parse(settings.emails) });
 });
 
-router.post("/tender-digest-settings/test", async (req, res) => {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) {
-    res.status(400).json({ error: "RESEND_API_KEY secret is not set. Add it in the Replit Secrets panel." });
-    return;
-  }
-  const settings = await getOrCreateDigestSettings();
-  const emails: string[] = JSON.parse(settings.emails);
-  if (emails.length === 0) {
-    res.status(400).json({ error: "No recipients configured. Add at least one email address first." });
-    return;
-  }
+router.post("/tender-digest-settings/test", async (_req, res) => {
   try {
-    // Pull all PURSUE + CONSIDER tenders for sample digest
-    const allTenders = await db
-      .select()
-      .from(discoveredTendersTable)
-      .where(eq(discoveredTendersTable.status, "new"))
-      .orderBy(desc(discoveredTendersTable.fitScore));
-
-    const pursue = allTenders.filter((t) => t.recommendation === "PURSUE");
-    const consider = allTenders.filter((t) => t.recommendation === "CONSIDER");
-
-    // Sort: Bahamas first, then by fitScore desc
-    const sortBahamasFirst = (list: typeof allTenders) =>
-      [...list].sort((a, b) => {
-        const aBs = (a.country ?? "").toLowerCase().includes("bahamas") ? 1 : 0;
-        const bBs = (b.country ?? "").toLowerCase().includes("bahamas") ? 1 : 0;
-        if (bBs !== aBs) return bBs - aBs;
-        return (b.fitScore ?? 0) - (a.fitScore ?? 0);
+    const sent = await sendDigestEmail(7);
+    if (!sent) {
+      res.status(400).json({
+        error:
+          "No weekly shortlist was sent. Check email settings, Resend configuration, and recent leads.",
       });
-
-    const pursueSorted = sortBahamasFirst(pursue);
-    const considerSorted = sortBahamasFirst(consider);
-
-    const isBahamasEntry = (t: (typeof allTenders)[number]) =>
-      (t.country ?? "").toLowerCase().includes("bahamas");
-    const bahamasCount = [...pursue, ...consider].filter(isBahamasEntry).length;
-    const bahamasTracked = allTenders.filter(isBahamasEntry).length;
-
-    const { Resend } = await import("resend");
-    const resend = new Resend(apiKey);
-    const fromAddress = process.env.RESEND_FROM ?? "ONWRD Tender Desk <onboarding@resend.dev>";
-
-    const flagFor = (country: string | null) => {
-      const c = (country ?? "").toLowerCase();
-      if (c.includes("bahamas")) return "🇧🇸 ";
-      if (c.includes("barbados")) return "🇧🇧 ";
-      if (c.includes("jamaica")) return "🇯🇲 ";
-      if (c.includes("trinidad")) return "🇹🇹 ";
-      if (c.includes("cayman")) return "🇰🇾 ";
-      if (c.includes("antigua")) return "🇦🇬 ";
-      if (c.includes("belize")) return "🇧🇿 ";
-      if (c.includes("guyana")) return "🇬🇾 ";
-      if (c.includes("haiti")) return "🇭🇹 ";
-      if (c.includes("turks")) return "🇹🇨 ";
-      return "🌍 ";
-    };
-
-    const rows = (list: typeof allTenders) =>
-      list
-        .map((t) => {
-          const isBahamas = (t.country ?? "").toLowerCase().includes("bahamas");
-          const rowBg = isBahamas ? "background:#0f1a10;" : "";
-          const titleColor = isBahamas ? "#4ade80" : "#ffffff";
-          const deadlineStr = t.deadline ? new Date(t.deadline).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "–";
-          const daysLeft = t.deadline
-            ? Math.ceil((new Date(t.deadline).getTime() - Date.now()) / 86400000)
-            : null;
-          const urgency =
-            daysLeft !== null && daysLeft <= 14 && daysLeft >= 0
-              ? `<span style="color:#f87171;font-size:11px"> ⚠ ${daysLeft}d left</span>`
-              : "";
-          return `<tr style="${rowBg}">
-              <td style="padding:10px 8px;border-bottom:1px solid #1f1f1f">
-                ${flagFor(t.country)}<strong style="color:${titleColor}">${t.title}</strong>
-                ${isBahamas ? '<span style="background:#14532d;color:#4ade80;font-size:10px;padding:1px 6px;border-radius:999px;margin-left:6px">Bahamas</span>' : ""}
-              </td>
-              <td style="padding:10px 8px;border-bottom:1px solid #1f1f1f;color:#aaa;font-size:13px">${t.organization ?? "–"}</td>
-              <td style="padding:10px 8px;border-bottom:1px solid #1f1f1f;text-align:center">
-                <span style="background:#1e3a1e;color:#4ade80;padding:2px 8px;border-radius:999px;font-size:13px;font-weight:600">${t.fitScore ?? "–"}</span>
-              </td>
-              <td style="padding:10px 8px;border-bottom:1px solid #1f1f1f;color:#aaa;font-size:13px">${deadlineStr}${urgency}</td>
-            </tr>`;
-        })
-        .join("");
-
-    const today = new Date().toLocaleDateString("en-US", {
-      weekday: "long",
-      year: "numeric",
-      month: "long",
-      day: "numeric",
-    });
-
-    const html = `
-<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:700px;margin:0 auto;color:#fff;background:#0a0a0a;padding:0">
-  <!-- Header -->
-  <div style="background:#0d0d0d;border-bottom:1px solid #1f1f1f;padding:24px 32px;display:flex;align-items:center">
-    <img src="https://onwrdadvisors.com/wp-content/uploads/2024/01/onwrd-logo-white.png" style="height:36px" alt="ONWRD"/>
-  </div>
-
-  <!-- Body -->
-  <div style="padding:32px">
-    <h2 style="color:#fff;margin:0 0 4px">Tender Intelligence Digest</h2>
-    <p style="color:#666;margin:0 0 24px;font-size:14px">${today} &nbsp;·&nbsp; Sample / Test Send</p>
-
-    <!-- Summary pill row -->
-    <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:28px">
-      <div style="background:#1e3a1e;border:1px solid #166534;border-radius:10px;padding:12px 20px;min-width:110px;text-align:center">
-        <div style="font-size:24px;font-weight:700;color:#4ade80">${pursue.length}</div>
-        <div style="font-size:12px;color:#86efac;margin-top:2px">Pursue</div>
-      </div>
-      <div style="background:#1c1a0a;border:1px solid #713f12;border-radius:10px;padding:12px 20px;min-width:110px;text-align:center">
-        <div style="font-size:24px;font-weight:700;color:#facc15">${consider.length}</div>
-        <div style="font-size:12px;color:#fde047;margin-top:2px">Consider</div>
-      </div>
-      <div style="background:#0f1a10;border:1px solid #166534;border-radius:10px;padding:12px 20px;min-width:110px;text-align:center">
-        <div style="font-size:24px;font-weight:700;color:#34d399">🇧🇸 ${bahamasCount}</div>
-        <div style="font-size:12px;color:#6ee7b7;margin-top:2px">Bahamas to action</div>
-        ${bahamasTracked > bahamasCount ? `<div style="font-size:11px;color:#4b7a5a;margin-top:2px">${bahamasTracked} tracked total</div>` : ""}
-      </div>
-    </div>
-
-    ${pursueSorted.length > 0 ? `
-    <h3 style="color:#4ade80;margin:0 0 12px;font-size:16px">🔥 Pursue (${pursueSorted.length})</h3>
-    <table style="width:100%;border-collapse:collapse;font-size:14px;margin-bottom:32px">
-      <thead><tr style="color:#555;font-size:12px;text-transform:uppercase;letter-spacing:.05em">
-        <th style="text-align:left;padding:8px">Opportunity</th>
-        <th style="text-align:left;padding:8px">Organisation</th>
-        <th style="text-align:center;padding:8px">Score</th>
-        <th style="text-align:left;padding:8px">Deadline</th>
-      </tr></thead>
-      <tbody>${rows(pursueSorted)}</tbody>
-    </table>` : `<p style="color:#555;font-size:14px">No PURSUE opportunities in current database — they'll appear here when crawlers surface marketing/comms RFPs.</p>`}
-
-    ${considerSorted.length > 0 ? `
-    <h3 style="color:#facc15;margin:0 0 12px;font-size:16px">⚡ Consider (${considerSorted.length})</h3>
-    <table style="width:100%;border-collapse:collapse;font-size:14px;margin-bottom:32px">
-      <thead><tr style="color:#555;font-size:12px;text-transform:uppercase;letter-spacing:.05em">
-        <th style="text-align:left;padding:8px">Opportunity</th>
-        <th style="text-align:left;padding:8px">Organisation</th>
-        <th style="text-align:center;padding:8px">Score</th>
-        <th style="text-align:left;padding:8px">Deadline</th>
-      </tr></thead>
-      <tbody>${rows(considerSorted)}</tbody>
-    </table>` : ""}
-
-    <div style="background:#111;border:1px solid #1f1f1f;border-radius:10px;padding:16px 20px;font-size:13px;color:#666">
-      <strong style="color:#888">About this digest</strong><br/>
-      Bahamas opportunities are highlighted and sorted to the top. The daily digest runs at 06:00 and scans sources including Bahamas Gov, World Bank, IDB, CDB, and Caribbean Tourism Organisation. ${bahamasTracked} Bahamas tenders currently tracked — ${bahamasCount > 0 ? `${bahamasCount} actionable` : "none actionable yet (current postings are infrastructure/IT)"}.
-    </div>
-  </div>
-
-  <!-- Footer -->
-  <div style="border-top:1px solid #1a1a1a;padding:20px 32px;font-size:11px;color:#444">
-    ONWRD Proposal Desk — automated tender intelligence &nbsp;·&nbsp; Manage preferences at your Proposal Desk dashboard
-  </div>
-</div>`;
-
-    const { error } = await resend.emails.send({
-      from: fromAddress,
-      to: emails,
-      subject: `[ONWRD] ${pursue.length} to pursue, ${consider.length} to consider — Tender Digest ${new Date().toLocaleDateString()}`,
-      html,
-    });
-    if (error) {
-      res.status(500).json({ error: error.message ?? "Resend returned an error" });
       return;
     }
     res.json({
-      message: `Digest sent to ${emails.join(", ")}`,
-      summary: { pursue: pursue.length, consider: consider.length, bahamasActionable: bahamasCount, bahamasTracked },
+      message: "Weekly shortlist test sent to configured recipients",
     });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Unknown error";
-    res.status(500).json({ error: msg });
+  } catch (error) {
+    res.status(500).json({
+      error:
+        error instanceof Error
+          ? error.message
+          : "Failed to send weekly shortlist",
+    });
   }
 });
 
 router.put("/tender-digest-settings", async (req, res) => {
-  const { emails, enabled } = req.body as { emails?: string[]; enabled?: boolean };
+  const { emails, enabled } = req.body as {
+    emails?: string[];
+    enabled?: boolean;
+  };
   const settings = await getOrCreateDigestSettings();
   const updates: Record<string, unknown> = { updatedAt: new Date() };
-  if (Array.isArray(emails)) updates.emails = JSON.stringify(emails.map((e: string) => e.trim()).filter(Boolean));
+  if (Array.isArray(emails))
+    updates.emails = JSON.stringify(
+      emails.map((e: string) => e.trim()).filter(Boolean),
+    );
   if (enabled !== undefined) updates.enabled = enabled;
   const [updated] = await db
     .update(tenderDigestSettingsTable)
@@ -411,7 +434,8 @@ router.post("/tender-intelligence/notify-billing", async (req, res) => {
   try {
     const { Resend } = await import("resend");
     const resend = new Resend(apiKey);
-    const fromAddress = process.env.RESEND_FROM ?? "ONWRD Tender Desk <onboarding@resend.dev>";
+    const fromAddress =
+      process.env.RESEND_FROM ?? "ONWRD Tender Desk <onboarding@resend.dev>";
     const to = req.body?.to ?? "j.aymes@onwrdadvisors.com";
     const html = `
 <div style="font-family:sans-serif;max-width:600px;margin:0 auto;color:#fff;background:#0a0a0a;padding:32px;border-radius:8px">
@@ -457,10 +481,17 @@ router.post("/tender-intelligence/notify-billing", async (req, res) => {
       subject: `[ONWRD] Action required: AI features offline — options to restore`,
       html,
     });
-    if (error) { res.status(500).json({ error: error.message }); return; }
-    res.json({ message: `Billing alert sent to ${Array.isArray(to) ? to.join(", ") : to}` });
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+    res.json({
+      message: `Billing alert sent to ${Array.isArray(to) ? to.join(", ") : to}`,
+    });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    res
+      .status(500)
+      .json({ error: err instanceof Error ? err.message : String(err) });
   }
 });
 
