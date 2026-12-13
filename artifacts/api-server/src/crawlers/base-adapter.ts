@@ -8,6 +8,8 @@ export interface TenderOpportunity {
   country?: string;
   sector?: string;
   valueAmount?: string;
+  /** Real notice/detail-page text. Never populate this with adapter boilerplate. */
+  rawText?: string;
   rawData?: Record<string, unknown>;
 }
 
@@ -16,7 +18,10 @@ export interface TenderSourceAdapter {
   fetchOpportunities(): Promise<TenderOpportunity[]>;
 }
 
-export async function safeFetch(url: string, opts?: RequestInit): Promise<Response> {
+export async function safeFetch(
+  url: string,
+  opts?: RequestInit,
+): Promise<Response> {
   return fetch(url, {
     ...opts,
     headers: {
@@ -33,8 +38,11 @@ export function stripHtml(html: string, maxLen = 800): string {
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
     .replace(/<[^>]+>/g, " ")
-    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
-    .replace(/&nbsp;/g, " ").replace(/&#\d+;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&#\d+;/g, " ")
     .replace(/\s{2,}/g, " ")
     .trim()
     .slice(0, maxLen);

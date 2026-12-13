@@ -201,6 +201,30 @@ describe("scoreTender", () => {
     assert.strictEqual(result.fitLevel, "no_bid");
     assert.strictEqual(result.fitScore, 0);
   });
+
+  it("does not treat a geography-only profile match as a core service", () => {
+    const result = scoreTender({
+      title: "Agricultural irrigation and laboratory capacity assessment",
+      agency: "Government of The Bahamas",
+      category: "Agriculture",
+      description:
+        "A technical consultant is required to assess irrigation systems and laboratory capacity " +
+        "for small farmers and prepare an action plan covering water systems and crop yields.",
+      deadline: new Date(Date.now() + 30 * 86_400_000),
+      rawText:
+        "Technical terms of reference for agricultural irrigation engineering, laboratory " +
+        "assessment, equipment and farmer training. ".repeat(3),
+      profileKeywords: ["bahamas", "caribbean", "caricom"],
+    });
+    assert.ok(
+      result.fitLevel === "weak" || result.fitLevel === "no_bid",
+      `Expected geography-only match to stay below CONSIDER, got ${result.fitScore} (${result.fitLevel})`,
+    );
+    assert.ok(
+      !result.flags.includes("Directly in ONWRD's core service areas"),
+      `Geography-only match was incorrectly classified as core: ${result.flags.join("; ")}`,
+    );
+  });
 });
 
 // ── calcCompleteness ──────────────────────────────────────────────────────────

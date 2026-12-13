@@ -10,6 +10,8 @@ export class CDBAdapter implements TenderSourceAdapter {
 
   async fetchOpportunities(): Promise<TenderOpportunity[]> {
     const results: TenderOpportunity[] = [];
+    let successfulResponses = 0;
+    let lastError: Error | undefined;
 
     const urls = [
       "https://www.caribank.org/work-with-us/procurement/procurement-notices",
@@ -24,9 +26,16 @@ export class CDBAdapter implements TenderSourceAdapter {
             Accept: "text/html",
           },
         });
-        if (!r.ok) continue;
+        if (!r.ok) {
+          lastError = new Error(`CDB procurement returned ${r.status}`);
+          continue;
+        }
         const html = await r.text();
-        if (html.length < 500) continue;
+        if (html.length < 500) {
+          lastError = new Error("CDB procurement returned an invalid page");
+          continue;
+        }
+        successfulResponses++;
 
         const rowPattern = /<tr>([\s\S]*?)<\/tr>/gi;
         let match: RegExpExecArray | null;
@@ -68,9 +77,13 @@ export class CDBAdapter implements TenderSourceAdapter {
             url: fullUrl,
             deadline: deadlineMatch ? new Date(deadlineMatch[1]) : undefined,
             description: detailText || `${rawTitle}. ${cells.join(". ")}`,
+            rawText: detailText || undefined,
             country: cells[2] || "Caribbean",
             sector: cells[1] || "Development Finance",
-            rawData: { procurementType: cells[3] ?? null },
+            rawData: {
+              procurementType: cells[3] ?? null,
+              ...(detailText ? { extractedText: detailText } : {}),
+            },
           });
 
           if (results.length >= 20) break;
@@ -78,10 +91,13 @@ export class CDBAdapter implements TenderSourceAdapter {
 
         if (results.length > 0) break;
       } catch (error) {
-        if (url === urls[urls.length - 1]) throw error;
+        lastError = error instanceof Error ? error : new Error(String(error));
       }
     }
 
+    if (successfulResponses === 0) {
+      throw lastError ?? new Error("CDB procurement did not respond");
+    }
     return results;
   }
 }

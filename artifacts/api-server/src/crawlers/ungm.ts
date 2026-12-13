@@ -78,8 +78,10 @@ export class UNGMAdapter implements TenderSourceAdapter {
           organization: "UNDP",
           url: fullUrl,
           description: detail || `UNDP procurement notice: ${rawTitle}`,
+          rawText: detail || undefined,
           country,
           sector: "United Nations",
+          rawData: detail ? { extractedText: detail } : undefined,
         });
 
         if (results.length >= 30) break;

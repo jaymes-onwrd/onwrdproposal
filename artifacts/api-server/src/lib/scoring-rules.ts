@@ -352,8 +352,7 @@ export function scoreTender(input: TenderScoringInput): ScoringResult {
   const profileMatches = (input.profileKeywords ?? []).filter((term) =>
     hasAny(corpus, [term]),
   );
-  const hasCore =
-    hasAny(corpus, CORE_SERVICE_KEYWORDS) || profileMatches.length > 0;
+  const hasCore = hasAny(corpus, CORE_SERVICE_KEYWORDS);
   const hasAdjacent = hasAny(corpus, ADJACENT_SERVICE_KEYWORDS);
   const hasExclusion = hasAny(corpus, EXCLUSION_KEYWORDS);
   let serviceScore = 0;
@@ -387,6 +386,13 @@ export function scoreTender(input: TenderScoringInput): ScoringResult {
     flags.push(
       "Service area unclear — category not described in sufficient detail",
     );
+    if (profileMatches.length > 0) {
+      flags.push(
+        `Search profile signal (not counted as service fit): ${profileMatches
+          .slice(0, 3)
+          .join(", ")}`,
+      );
+    }
   }
 
   // ── 3. Geography (0-25 pts) ──────────────────────────────────────────────────

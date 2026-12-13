@@ -72,10 +72,10 @@ abstract class BonfireAdapter implements TenderSourceAdapter {
       const deadline = project.DateClose
         ? new Date(`${project.DateClose}Z`)
         : undefined;
-      const description =
-        `${title}. Open public procurement opportunity published by ${department} through ` +
-        `${this.organization}. Reference ${reference || "not supplied"}. ` +
-        `Closing date ${deadline && !isNaN(deadline.getTime()) ? deadline.toISOString() : "not supplied"}.`;
+      // The public list feed contains metadata, not scope. Keep the description
+      // title-only so completeness/eligibility cannot mistake boilerplate for
+      // a full brief. Reference and closing data remain available in rawData.
+      const description = title;
 
       return [
         {

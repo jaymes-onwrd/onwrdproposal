@@ -12,6 +12,7 @@ export class CARICOMAdapter implements TenderSourceAdapter {
 
   async fetchOpportunities(): Promise<TenderOpportunity[]> {
     const results: TenderOpportunity[] = [];
+    let successfulResponses = 0;
 
     const urls = [
       "https://caricom.org/procurement-notices",
@@ -30,9 +31,16 @@ export class CARICOMAdapter implements TenderSourceAdapter {
             Accept: "text/html",
           },
         });
-        if (!r.ok) continue;
+        if (!r.ok) {
+          lastError = new Error(`CARICOM returned ${r.status}`);
+          continue;
+        }
         const html = await r.text();
-        if (html.length < 500) continue;
+        if (html.length < 500) {
+          lastError = new Error("CARICOM returned an invalid page");
+          continue;
+        }
+        successfulResponses++;
 
         const linkPattern =
           /<a[^>]+href="([^"]*(?:procur|tender|rfp|bid|consult|communic|campaign|awareness|engagement)[^"]*)"[^>]*>([\s\S]*?)<\/a>/gi;
@@ -71,11 +79,13 @@ export class CARICOMAdapter implements TenderSourceAdapter {
             url: fullUrl,
             description:
               detail || `CARICOM Secretariat procurement notice: ${rawTitle}`,
+            rawText: detail || undefined,
             country: "Caribbean",
             sector: "Government & Public Communications",
             rawData: {
               adapterContext:
                 "CARICOM procurement: regional Caribbean Community communications and public awareness work.",
+              ...(detail ? { extractedText: detail } : {}),
             },
           });
 
@@ -88,7 +98,9 @@ export class CARICOMAdapter implements TenderSourceAdapter {
       }
     }
 
-    if (results.length === 0 && lastError) throw lastError;
+    if (successfulResponses === 0) {
+      throw lastError ?? new Error("CARICOM did not respond");
+    }
     return results;
   }
 }

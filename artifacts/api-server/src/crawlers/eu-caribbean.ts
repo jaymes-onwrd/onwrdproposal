@@ -12,6 +12,8 @@ export class EUCaribbeanAdapter implements TenderSourceAdapter {
 
   async fetchOpportunities(): Promise<TenderOpportunity[]> {
     const results: TenderOpportunity[] = [];
+    let successfulResponses = 0;
+    let lastError: Error | undefined;
 
     const urls = [
       "https://www.cariforum.org/procurement",
@@ -29,9 +31,16 @@ export class EUCaribbeanAdapter implements TenderSourceAdapter {
             Accept: "text/html",
           },
         });
-        if (!r.ok) continue;
+        if (!r.ok) {
+          lastError = new Error(`EU Caribbean source returned ${r.status}`);
+          continue;
+        }
         const html = await r.text();
-        if (html.length < 500) continue;
+        if (html.length < 500) {
+          lastError = new Error("EU Caribbean source returned an invalid page");
+          continue;
+        }
+        successfulResponses++;
 
         const linkPattern = /<a[^>]+href="([^"#][^"]*)"[^>]*>([\s\S]*?)<\/a>/gi;
         let match;
@@ -89,11 +98,13 @@ export class EUCaribbeanAdapter implements TenderSourceAdapter {
             organization: "EU Caribbean Development Fund",
             url: fullUrl,
             description: detail || `EU Caribbean funding notice: ${rawTitle}`,
+            rawText: detail || undefined,
             country: "Caribbean",
             sector: "Development Communications",
             rawData: {
               adapterContext:
                 "EU Caribbean: development programmes often require communications, visibility and community engagement services.",
+              ...(detail ? { extractedText: detail } : {}),
             },
           });
 
@@ -101,11 +112,14 @@ export class EUCaribbeanAdapter implements TenderSourceAdapter {
         }
 
         if (results.length > 0) break;
-      } catch {
-        /* try next URL */
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
       }
     }
 
+    if (successfulResponses === 0) {
+      throw lastError ?? new Error("EU Caribbean sources did not respond");
+    }
     return results;
   }
 }

@@ -130,6 +130,7 @@ export class WorldBankAdapter implements TenderSourceAdapter {
               ? new Date(String(n.submission_deadline_date))
               : undefined,
             description: `World Bank procurement — ${description}. Country: ${countryName}`,
+            rawText: noticeText || undefined,
             country: countryName,
             sector: n.notice_type ?? "Procurement",
             rawData: n as Record<string, unknown>,

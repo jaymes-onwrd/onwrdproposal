@@ -12,6 +12,7 @@ import {
   intakeDraftsTable,
 } from "@workspace/db";
 import { eq, gte, and, lt, desc } from "drizzle-orm";
+import { selectWeeklyShortlist } from "../lib/weekly-shortlist.js";
 
 async function getDigestRecipients(): Promise<{
   emails: string[];
@@ -52,14 +53,9 @@ export async function sendDigestEmail(windowDays = 7): Promise<boolean> {
       )
       .orderBy(desc(discoveredTendersTable.fitScore));
 
-    const pursue = newTenders
-      .filter((t) => t.recommendation === "PURSUE")
-      .slice(0, 3);
-    const consider = newTenders
-      .filter((t) => t.recommendation === "CONSIDER")
-      .slice(0, Math.max(0, 3 - pursue.length));
+    const { pursue, consider } = selectWeeklyShortlist(newTenders);
 
-    if (newTenders.length === 0) return false;
+    if (pursue.length + consider.length === 0) return false;
 
     const appBase =
       process.env.APP_URL ??

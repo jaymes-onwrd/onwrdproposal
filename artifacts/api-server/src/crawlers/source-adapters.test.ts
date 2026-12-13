@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { BarbadosBonfireAdapter } from "./bonfire.js";
 import { WorldBankAdapter } from "./world-bank.js";
+import { CDBAdapter } from "./cdb.js";
 import { scoreTender, FIT_THRESHOLDS } from "../lib/scoring-rules.js";
 import { evaluateCrawlerEligibility } from "../lib/crawler-eligibility.js";
 
@@ -46,7 +47,7 @@ describe("WorldBankAdapter", () => {
 });
 
 describe("BarbadosBonfireAdapter", () => {
-  test("normalizes the public Bonfire feed into an actionable opportunity", async () => {
+  test("normalizes Bonfire metadata without inventing scope", async () => {
     let call = 0;
     globalThis.fetch = (async () => {
       call++;
@@ -78,15 +79,17 @@ describe("BarbadosBonfireAdapter", () => {
     assert.equal(items.length, 1);
     assert.equal(items[0].country, "Barbados");
     assert.equal(items[0].externalId, "barbados_bonfire-266021");
-    assert.match(items[0].description, /IDBCRSICZM-EOI04/);
+    assert.equal(items[0].description, items[0].title);
+    assert.equal(items[0].rawText, undefined);
+
+    const futureDeadline = new Date(Date.now() + 30 * 86_400_000);
 
     const score = scoreTender({
       title: items[0].title,
       agency: items[0].organization,
       category: items[0].sector ?? "General",
       description: items[0].description,
-      deadline: items[0].deadline,
-      rawText: items[0].description,
+      deadline: futureDeadline,
       profileKeywords: ["communications", "communication services"],
     });
     assert.ok(
@@ -97,8 +100,20 @@ describe("BarbadosBonfireAdapter", () => {
       title: items[0].title,
       description: items[0].description,
       recommendation: score.fitLevel === "strong" ? "PURSUE" : "CONSIDER",
-      deadline: items[0].deadline,
+      deadline: futureDeadline,
     });
-    assert.equal(eligibility.eligible, true);
+    assert.equal(eligibility.eligible, false);
+    assert.equal(eligibility.contentQuality, "title_only");
+  });
+});
+
+describe("source failure reporting", () => {
+  test("CDB throws when every official endpoint fails", async () => {
+    globalThis.fetch = (async () =>
+      new Response("unavailable", { status: 503 })) as typeof fetch;
+    await assert.rejects(
+      () => new CDBAdapter().fetchOpportunities(),
+      /CDB procurement returned 503/,
+    );
   });
 });

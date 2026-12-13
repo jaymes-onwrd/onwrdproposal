@@ -77,9 +77,12 @@ function sharedScore(
     deadline: opp.deadline ?? null,
     valueAmount: opp.valueAmount ?? null,
     rawText:
-      typeof opp.rawData?.noticeText === "string"
-        ? opp.rawData.noticeText
-        : opp.description,
+      opp.rawText ??
+      (typeof opp.rawData?.extractedText === "string"
+        ? opp.rawData.extractedText
+        : typeof opp.rawData?.notice_text === "string"
+          ? opp.rawData.notice_text
+          : null),
     profileKeywords: terms.keywords,
     profileExcludedKeywords: terms.excludedKeywords,
   });
@@ -299,6 +302,10 @@ export async function rescoreWithKeywords(): Promise<number> {
       country: item.country ?? undefined,
       sector: item.sector ?? undefined,
       deadline: item.deadline ? new Date(item.deadline) : undefined,
+      rawData:
+        item.rawData && typeof item.rawData === "object"
+          ? (item.rawData as Record<string, unknown>)
+          : undefined,
     };
     const result = sharedScore(opp, terms);
     await db

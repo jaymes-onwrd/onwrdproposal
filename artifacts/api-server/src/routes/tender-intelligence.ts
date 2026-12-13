@@ -15,6 +15,7 @@ import {
 } from "../crawlers/index.js";
 import { promoteDiscoveredTender } from "../lib/promote-discovered-tender.js";
 import { sendDigestEmail } from "../crawlers/scheduler.js";
+import { calculateTenderQualityMetrics } from "../lib/tender-quality-metrics.js";
 
 const router = Router();
 
@@ -251,33 +252,10 @@ router.get("/tender-intelligence/quality-metrics", async (_req, res) => {
     .select()
     .from(discoveredTendersTable)
     .where(gte(discoveredTendersTable.createdAt, since));
-  const actionable = items.filter((item) =>
-    ["PURSUE", "CONSIDER"].includes(item.recommendation ?? ""),
-  );
-  const accepted = items.filter(
-    (item) => item.status === "saved" || item.opportunityId !== null,
-  );
-  const dismissed = items.filter((item) => item.status === "dismissed");
-  const reasons: Record<string, number> = {};
-  for (const item of dismissed) {
-    const raw = item.rawData as {
-      feedback?: { reason?: string | null };
-    } | null;
-    const reason = raw?.feedback?.reason ?? "unclassified";
-    reasons[reason] = (reasons[reason] ?? 0) + 1;
-  }
+  const metrics = calculateTenderQualityMetrics(items);
   res.json({
     windowDays: 28,
-    discovered: items.length,
-    actionable: actionable.length,
-    accepted: accepted.length,
-    dismissed: dismissed.length,
-    acceptanceRate:
-      actionable.length > 0
-        ? Number((accepted.length / actionable.length).toFixed(3))
-        : 0,
-    acceptedPerWeek: Number((accepted.length / 4).toFixed(2)),
-    dismissalReasons: reasons,
+    ...metrics,
   });
 });
 
@@ -292,6 +270,10 @@ router.post("/discovered-tenders/:id/promote", async (req, res) => {
   }
   try {
     const result = await promoteDiscoveredTender(id);
+    await db
+      .update(discoveredTendersTable)
+      .set({ status: "saved", updatedAt: new Date() })
+      .where(eq(discoveredTendersTable.id, id));
     res.json(result);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "NOT_FOUND") {
