@@ -1,6 +1,7 @@
 import { db, tendersTable, bidScoresTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { scoreTender } from "./scoring-rules.js";
+import { loadActiveSearchTerms } from "./search-profile-terms.js";
 
 /**
  * Extract the Drizzle transaction type so we can accept both `db` and an
@@ -30,28 +31,31 @@ export async function applyDeterministicScore(
     .where(eq(tendersTable.id, tenderId));
 
   if (!tender) throw new Error(`Tender ${tenderId} not found`);
+  const profileTerms = await loadActiveSearchTerms(executor);
 
   const result = scoreTender({
-    title:       tender.title,
-    agency:      tender.agency,
-    category:    tender.category,
+    title: tender.title,
+    agency: tender.agency,
+    category: tender.category,
     description: tender.description,
-    deadline:    tender.deadline ?? null,
+    deadline: tender.deadline ?? null,
     valueAmount: tender.valueAmount ?? null,
-    rawText:     tender.rawText ?? null,
+    rawText: tender.rawText ?? null,
     contactInfo: tender.contactInfo ?? null,
+    profileKeywords: profileTerms.keywords,
+    profileExcludedKeywords: profileTerms.excludedKeywords,
   });
 
   const [bidScore] = await executor
     .insert(bidScoresTable)
     .values({
       tenderId,
-      fitScore:          result.fitScore,
-      fitLevel:          result.fitLevel,
-      reasoning:         result.reasoning,
-      flags:             JSON.stringify(result.flags),
+      fitScore: result.fitScore,
+      fitLevel: result.fitLevel,
+      reasoning: result.reasoning,
+      flags: JSON.stringify(result.flags),
       completenessScore: result.completenessScore,
-      missingFields:     JSON.stringify(result.missingFields),
+      missingFields: JSON.stringify(result.missingFields),
     })
     .returning();
 

@@ -5,7 +5,17 @@ import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { RefreshCw, ExternalLink, CheckCircle2, X, Flame, Zap, Minus, ArrowRight, Loader2 } from "lucide-react";
+import {
+  RefreshCw,
+  ExternalLink,
+  CheckCircle2,
+  X,
+  Flame,
+  Zap,
+  Minus,
+  ArrowRight,
+  Loader2,
+} from "lucide-react";
 import { format, formatDistanceToNow } from "date-fns";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -55,30 +65,49 @@ const GEO_LABELS: Record<string, string> = {
   global: "🌐 Global",
 };
 
-function ScoreBadge({ score, rec }: { score?: number | null; rec?: string | null }) {
-  if (score == null) return <span className="text-muted-foreground text-xs">–</span>;
+function ScoreBadge({
+  score,
+  rec,
+}: {
+  score?: number | null;
+  rec?: string | null;
+}) {
+  if (score == null)
+    return <span className="text-muted-foreground text-xs">–</span>;
   const color =
-    rec === "PURSUE"  ? "text-emerald-400 border-emerald-800 bg-emerald-900/20" :
-    rec === "CONSIDER"? "text-yellow-400 border-yellow-800 bg-yellow-900/20" :
-                        "text-gray-400 border-gray-700 bg-gray-900/20";
+    rec === "PURSUE"
+      ? "text-emerald-400 border-emerald-800 bg-emerald-900/20"
+      : rec === "CONSIDER"
+        ? "text-yellow-400 border-yellow-800 bg-yellow-900/20"
+        : "text-gray-400 border-gray-700 bg-gray-900/20";
   const icon =
-    rec === "PURSUE"   ? <Flame className="w-3 h-3" /> :
-    rec === "CONSIDER" ? <Zap className="w-3 h-3" /> :
-                         <Minus className="w-3 h-3" />;
+    rec === "PURSUE" ? (
+      <Flame className="w-3 h-3" />
+    ) : rec === "CONSIDER" ? (
+      <Zap className="w-3 h-3" />
+    ) : (
+      <Minus className="w-3 h-3" />
+    );
   return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-xs font-semibold ${color}`}>
-      {icon}{score}
+    <span
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-xs font-semibold ${color}`}
+    >
+      {icon}
+      {score}
     </span>
   );
 }
 
 function ConfidenceBadge({ confidence }: { confidence?: string | null }) {
   if (!confidence || confidence === "LOW") return null;
-  const color = confidence === "HIGH"
-    ? "text-blue-400 border-blue-800 bg-blue-900/20"
-    : "text-slate-400 border-slate-700 bg-slate-900/20";
+  const color =
+    confidence === "HIGH"
+      ? "text-blue-400 border-blue-800 bg-blue-900/20"
+      : "text-slate-400 border-slate-700 bg-slate-900/20";
   return (
-    <span className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium ${color}`}>
+    <span
+      className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium ${color}`}
+    >
       {confidence}
     </span>
   );
@@ -90,7 +119,9 @@ function GeoBadge({ region }: { region?: string | null }) {
   if (!label) return null;
   const isHighPrio = region === "bahamas" || region === "caribbean";
   return (
-    <span className={`text-xs ${isHighPrio ? "text-amber-400 font-medium" : "text-muted-foreground"}`}>
+    <span
+      className={`text-xs ${isHighPrio ? "text-amber-400 font-medium" : "text-muted-foreground"}`}
+    >
       {label}
     </span>
   );
@@ -105,7 +136,11 @@ export default function OpportunityInbox() {
   const [expanded, setExpanded] = useState<number | null>(null);
   const [startingBid, setStartingBid] = useState<number | null>(null);
 
-  const { data: rawItems = [], isLoading, isFetching } = useQuery<DiscoveredTender[]>({
+  const {
+    data: rawItems = [],
+    isLoading,
+    isFetching,
+  } = useQuery<DiscoveredTender[]>({
     queryKey: ["discovered-tenders", statusFilter],
     queryFn: async () => {
       const params = new URLSearchParams();
@@ -117,16 +152,25 @@ export default function OpportunityInbox() {
   });
 
   // Client-side geo filter
-  const items = geoFilter === "all"
-    ? rawItems
-    : rawItems.filter((i) => i.geoRegion === geoFilter);
+  const items =
+    geoFilter === "all"
+      ? rawItems
+      : rawItems.filter((i) => i.geoRegion === geoFilter);
 
   const updateStatus = useMutation({
-    mutationFn: async ({ id, status }: { id: number; status: string }) => {
+    mutationFn: async ({
+      id,
+      status,
+      feedbackReason,
+    }: {
+      id: number;
+      status: string;
+      feedbackReason?: string;
+    }) => {
       const r = await fetch(`${BASE}/api/discovered-tenders/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ status, feedbackReason }),
       });
       if (!r.ok) throw new Error("Failed to update");
       return r.json();
@@ -135,15 +179,31 @@ export default function OpportunityInbox() {
     onError: () => toast({ title: "Update failed", variant: "destructive" }),
   });
 
+  const dismiss = (id: number) => {
+    const reason = window.prompt(
+      "Why is this not a good lead?\n\nUse one: individual_consultant, wrong_service, wrong_geography, ineligible, insufficient_time, wrong_scale, duplicate, expired, other",
+      "wrong_service",
+    );
+    if (reason === null) return;
+    updateStatus.mutate({
+      id,
+      status: "dismissed",
+      feedbackReason: reason.trim() || "other",
+    });
+  };
+
   const startBid = async (item: DiscoveredTender) => {
     setStartingBid(item.id);
     try {
-      const r = await fetch(`${BASE}/api/discovered-tenders/${item.id}/promote`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      });
+      const r = await fetch(
+        `${BASE}/api/discovered-tenders/${item.id}/promote`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+        },
+      );
       if (!r.ok) throw new Error("Failed to promote");
-      const result = await r.json() as { opportunityId: number };
+      const result = (await r.json()) as { opportunityId: number };
       qc.invalidateQueries({ queryKey: ["discovered-tenders"] });
       navigate(`/opportunities/${result.opportunityId}`);
     } catch {
@@ -164,15 +224,24 @@ export default function OpportunityInbox() {
       return r.json();
     },
     onSuccess: () => {
-      toast({ title: "Crawl started", description: "New opportunities will appear in ~2 minutes." });
-      setTimeout(() => qc.invalidateQueries({ queryKey: ["discovered-tenders"] }), 90000);
+      toast({
+        title: "Crawl started",
+        description: "New opportunities will appear in ~2 minutes.",
+      });
+      setTimeout(
+        () => qc.invalidateQueries({ queryKey: ["discovered-tenders"] }),
+        90000,
+      );
     },
-    onError: () => toast({ title: "Failed to start crawl", variant: "destructive" }),
+    onError: () =>
+      toast({ title: "Failed to start crawl", variant: "destructive" }),
   });
 
-  const pursue  = rawItems.filter((i) => i.recommendation === "PURSUE").length;
-  const consider = rawItems.filter((i) => i.recommendation === "CONSIDER").length;
-  const bahamas  = rawItems.filter((i) => i.geoRegion === "bahamas").length;
+  const pursue = rawItems.filter((i) => i.recommendation === "PURSUE").length;
+  const consider = rawItems.filter(
+    (i) => i.recommendation === "CONSIDER",
+  ).length;
+  const bahamas = rawItems.filter((i) => i.geoRegion === "bahamas").length;
   const caribbean = rawItems.filter((i) => i.geoRegion === "caribbean").length;
 
   return (
@@ -180,15 +249,21 @@ export default function OpportunityInbox() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-8 gap-4">
         <div>
-          <h1 className="text-4xl font-bold text-white mb-2 tracking-tight">Opportunity Inbox</h1>
-          <p className="text-muted-foreground">Bahamas-first tender intelligence, scored for ONWRD fit.</p>
+          <h1 className="text-4xl font-bold text-white mb-2 tracking-tight">
+            Opportunity Inbox
+          </h1>
+          <p className="text-muted-foreground">
+            Bahamas-first tender intelligence, scored for ONWRD fit.
+          </p>
         </div>
         <Button
           variant="outline"
           onClick={() => triggerCrawl.mutate()}
           disabled={triggerCrawl.isPending}
         >
-          <RefreshCw className={`w-4 h-4 mr-2 ${triggerCrawl.isPending ? "animate-spin" : ""}`} />
+          <RefreshCw
+            className={`w-4 h-4 mr-2 ${triggerCrawl.isPending ? "animate-spin" : ""}`}
+          />
           {triggerCrawl.isPending ? "Starting…" : "Run Now"}
         </Button>
       </div>
@@ -202,7 +277,9 @@ export default function OpportunityInbox() {
           </div>
           <div className="p-4 rounded-lg border border-yellow-900 bg-yellow-900/10 text-center">
             <div className="text-2xl font-bold text-yellow-400">{consider}</div>
-            <div className="text-xs text-muted-foreground mt-1">⚡ Consider</div>
+            <div className="text-xs text-muted-foreground mt-1">
+              ⚡ Consider
+            </div>
           </div>
           <div className="p-4 rounded-lg border border-amber-800/50 bg-amber-900/10 text-center">
             <div className="text-2xl font-bold text-amber-400">{bahamas}</div>
@@ -210,7 +287,9 @@ export default function OpportunityInbox() {
           </div>
           <div className="p-4 rounded-lg border border-teal-900/50 bg-teal-900/10 text-center">
             <div className="text-2xl font-bold text-teal-400">{caribbean}</div>
-            <div className="text-xs text-muted-foreground mt-1">🌴 Caribbean</div>
+            <div className="text-xs text-muted-foreground mt-1">
+              🌴 Caribbean
+            </div>
           </div>
         </div>
       )}
@@ -249,17 +328,27 @@ export default function OpportunityInbox() {
       {/* List */}
       {isLoading ? (
         <div className="space-y-3">
-          {[1, 2, 3].map((i) => <Skeleton key={i} className="h-24 w-full rounded-lg" />)}
+          {[1, 2, 3].map((i) => (
+            <Skeleton key={i} className="h-24 w-full rounded-lg" />
+          ))}
         </div>
       ) : items.length === 0 ? (
         <div className="text-center py-20 border border-dashed rounded-lg bg-card/50">
           <div className="text-4xl mb-4">📭</div>
-          <h3 className="text-lg font-medium text-white mb-2">No opportunities yet</h3>
+          <h3 className="text-lg font-medium text-white mb-2">
+            No opportunities yet
+          </h3>
           <p className="text-muted-foreground mb-6 max-w-sm mx-auto">
-            Click <strong>Run Now</strong> to trigger your first crawl, or wait for the daily 6am run.
+            Click <strong>Run Now</strong> to trigger your first crawl, or wait
+            for the daily 6am run.
           </p>
-          <Button onClick={() => triggerCrawl.mutate()} disabled={triggerCrawl.isPending}>
-            <RefreshCw className={`w-4 h-4 mr-2 ${triggerCrawl.isPending ? "animate-spin" : ""}`} />
+          <Button
+            onClick={() => triggerCrawl.mutate()}
+            disabled={triggerCrawl.isPending}
+          >
+            <RefreshCw
+              className={`w-4 h-4 mr-2 ${triggerCrawl.isPending ? "animate-spin" : ""}`}
+            />
             Run Now
           </Button>
         </div>
@@ -269,50 +358,77 @@ export default function OpportunityInbox() {
             <div
               key={item.id}
               className={`border rounded-lg bg-card transition-all ${
-                item.recommendation === "PURSUE"  ? "border-emerald-900/60" :
-                item.recommendation === "CONSIDER"? "border-yellow-900/60" :
-                item.geoRegion === "bahamas"       ? "border-amber-900/40" :
-                item.geoRegion === "caribbean"     ? "border-teal-900/40" :
-                "border-border"
+                item.recommendation === "PURSUE"
+                  ? "border-emerald-900/60"
+                  : item.recommendation === "CONSIDER"
+                    ? "border-yellow-900/60"
+                    : item.geoRegion === "bahamas"
+                      ? "border-amber-900/40"
+                      : item.geoRegion === "caribbean"
+                        ? "border-teal-900/40"
+                        : "border-border"
               }`}
             >
               <div
                 className="p-4 cursor-pointer"
-                onClick={() => setExpanded(expanded === item.id ? null : item.id)}
+                onClick={() =>
+                  setExpanded(expanded === item.id ? null : item.id)
+                }
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap mb-1">
-                      <ScoreBadge score={item.fitScore} rec={item.recommendation} />
+                      <ScoreBadge
+                        score={item.fitScore}
+                        rec={item.recommendation}
+                      />
                       <GeoBadge region={item.geoRegion} />
                       <ConfidenceBadge confidence={item.confidence} />
                       {item.sector && (
-                        <Badge variant="outline" className="text-xs py-0 max-w-[200px] truncate">
+                        <Badge
+                          variant="outline"
+                          className="text-xs py-0 max-w-[200px] truncate"
+                        >
                           {item.sector}
                         </Badge>
                       )}
                     </div>
-                    <h3 className="font-medium text-white text-sm leading-snug">{item.title}</h3>
-                    <p className="text-xs text-muted-foreground mt-0.5">{item.organization}</p>
+                    <h3 className="font-medium text-white text-sm leading-snug">
+                      {item.title}
+                    </h3>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      {item.organization}
+                    </p>
                   </div>
                   <div className="flex items-center gap-2 flex-shrink-0">
                     {item.deadline && (
                       <span className="text-xs text-muted-foreground hidden sm:block">
-                        {formatDistanceToNow(new Date(item.deadline), { addSuffix: true })}
+                        {formatDistanceToNow(new Date(item.deadline), {
+                          addSuffix: true,
+                        })}
                       </span>
                     )}
                     {item.status === "new" && (
                       <div className="flex gap-1">
                         <button
                           title="Save"
-                          onClick={(e) => { e.stopPropagation(); updateStatus.mutate({ id: item.id, status: "saved" }); }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            updateStatus.mutate({
+                              id: item.id,
+                              status: "saved",
+                            });
+                          }}
                           className="p-1.5 rounded hover:bg-emerald-900/30 text-emerald-400 transition-colors"
                         >
                           <CheckCircle2 className="w-4 h-4" />
                         </button>
                         <button
                           title="Dismiss"
-                          onClick={(e) => { e.stopPropagation(); updateStatus.mutate({ id: item.id, status: "dismissed" }); }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            dismiss(item.id);
+                          }}
                           className="p-1.5 rounded hover:bg-red-900/30 text-red-400 transition-colors"
                         >
                           <X className="w-4 h-4" />
@@ -325,19 +441,28 @@ export default function OpportunityInbox() {
 
               {expanded === item.id && (
                 <div className="px-4 pb-4 border-t border-border/50 pt-3 space-y-3">
-                  <p className="text-sm text-muted-foreground leading-relaxed">{item.description}</p>
+                  <p className="text-sm text-muted-foreground leading-relaxed">
+                    {item.description}
+                  </p>
 
                   {/* Score breakdown */}
-                  {(item.geographyScore != null || item.bahamasAdvantageScore != null) && (
+                  {(item.geographyScore != null ||
+                    item.bahamasAdvantageScore != null) && (
                     <div className="flex gap-4 text-xs">
                       {item.geographyScore != null && (
                         <span className="text-muted-foreground">
-                          Geography score: <span className="text-white font-medium">{item.geographyScore}/100</span>
+                          Geography score:{" "}
+                          <span className="text-white font-medium">
+                            {item.geographyScore}/100
+                          </span>
                         </span>
                       )}
                       {item.bahamasAdvantageScore != null && (
                         <span className="text-muted-foreground">
-                          Bahamas advantage: <span className="text-amber-400 font-medium">{item.bahamasAdvantageScore}/100</span>
+                          Bahamas advantage:{" "}
+                          <span className="text-amber-400 font-medium">
+                            {item.bahamasAdvantageScore}/100
+                          </span>
                         </span>
                       )}
                     </div>
@@ -345,29 +470,48 @@ export default function OpportunityInbox() {
 
                   {item.scoringReasoning && (
                     <div className="p-3 rounded bg-muted/20 border border-border text-xs text-muted-foreground">
-                      <span className="font-medium text-foreground">Scoring: </span>
+                      <span className="font-medium text-foreground">
+                        Scoring:{" "}
+                      </span>
                       {item.scoringReasoning}
                     </div>
                   )}
 
                   <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-                    {item.deadline && <span>Deadline: {format(new Date(item.deadline), "MMM d, yyyy")}</span>}
-                    {item.valueAmount && <span>· Value: {item.valueAmount}</span>}
-                    <span>· Discovered {format(new Date(item.createdAt), "MMM d")}</span>
+                    {item.deadline && (
+                      <span>
+                        Deadline:{" "}
+                        {format(new Date(item.deadline), "MMM d, yyyy")}
+                      </span>
+                    )}
+                    {item.valueAmount && (
+                      <span>· Value: {item.valueAmount}</span>
+                    )}
+                    <span>
+                      · Discovered {format(new Date(item.createdAt), "MMM d")}
+                    </span>
                   </div>
 
                   <div className="flex gap-2 flex-wrap items-center">
                     {/* Primary CTA for actionable opportunities */}
-                    {(item.recommendation === "PURSUE" || item.recommendation === "CONSIDER") && (
+                    {(item.recommendation === "PURSUE" ||
+                      item.recommendation === "CONSIDER") && (
                       <Button
                         size="sm"
                         onClick={() => startBid(item)}
                         disabled={startingBid === item.id}
                         className="h-7 px-3 text-xs bg-emerald-600 hover:bg-emerald-500 text-white gap-1.5"
                       >
-                        {startingBid === item.id
-                          ? <><Loader2 className="w-3 h-3 animate-spin" /> Starting…</>
-                          : <><ArrowRight className="w-3 h-3" /> Start Bid</>}
+                        {startingBid === item.id ? (
+                          <>
+                            <Loader2 className="w-3 h-3 animate-spin" />{" "}
+                            Starting…
+                          </>
+                        ) : (
+                          <>
+                            <ArrowRight className="w-3 h-3" /> Start Bid
+                          </>
+                        )}
                       </Button>
                     )}
                     {item.url && (
@@ -381,18 +525,24 @@ export default function OpportunityInbox() {
                         View Original
                       </a>
                     )}
-                    {item.status !== "saved" && item.recommendation === "SKIP" && (
-                      <button
-                        onClick={() => updateStatus.mutate({ id: item.id, status: "saved" })}
-                        className="inline-flex items-center gap-1.5 text-xs text-emerald-400 hover:underline"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Save
-                      </button>
-                    )}
+                    {item.status !== "saved" &&
+                      item.recommendation === "SKIP" && (
+                        <button
+                          onClick={() =>
+                            updateStatus.mutate({
+                              id: item.id,
+                              status: "saved",
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 text-xs text-emerald-400 hover:underline"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Save
+                        </button>
+                      )}
                     {item.status !== "dismissed" && (
                       <button
-                        onClick={() => updateStatus.mutate({ id: item.id, status: "dismissed" })}
+                        onClick={() => dismiss(item.id)}
                         className="inline-flex items-center gap-1.5 text-xs text-red-400 hover:underline"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -408,7 +558,9 @@ export default function OpportunityInbox() {
       )}
 
       {isFetching && !isLoading && (
-        <p className="text-xs text-muted-foreground text-center mt-4">Refreshing…</p>
+        <p className="text-xs text-muted-foreground text-center mt-4">
+          Refreshing…
+        </p>
       )}
     </div>
   );
